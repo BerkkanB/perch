@@ -46,15 +46,31 @@ struct MemoryReading: Equatable {
     var usedFraction: Double { total > 0 ? min(1, Double(used) / Double(total)) : 0 }
 }
 
-/// Startup disk space and memory, read every few seconds and whenever a panel opens.
+/// Startup disk space, memory and today's network traffic, read every few seconds and whenever
+/// a panel opens.
 @MainActor
 @Observable
 final class SystemMonitor {
     private(set) var storage: StorageReading?
     private(set) var memory: MemoryReading?
+    private(set) var dataUsage: DataUsageReading?
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var ticks = 0
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var dataCounter: DataUsageCounter
+    private static let dataCounterKey = "dataUsageCounter"
+
+    var hasReadings: Bool {
+        storage != nil || memory != nil || dataUsage != nil
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        dataCounter = defaults.data(forKey: Self.dataCounterKey)
+            .flatMap { try? JSONDecoder().decode(DataUsageCounter.self, from: $0) }
+            ?? DataUsageCounter(day: Calendar.current.startOfDay(for: .now))
+    }
 
     func start() {
         // Memory reads take microseconds; disk space changes slowly, so it's read every 30 s.
@@ -69,12 +85,27 @@ final class SystemMonitor {
     func update() {
         storage = Self.readStorage()
         memory = Self.readMemory()
+        readDataUsage(save: true)
     }
 
     private func tick() {
         if ticks % 6 == 0 { storage = Self.readStorage() }
         memory = Self.readMemory()
+        readDataUsage(save: ticks % 6 == 0)
         ticks += 1
+    }
+
+    /// Adds the traffic since the last reading. Saving only now and then is safe: the counters
+    /// saved with the totals are where the next count picks up.
+    private func readDataUsage(save: Bool) {
+        let counters = NetworkCounters.read()
+        guard !counters.isEmpty else { return }
+        dataCounter.record(counters, boot: NetworkCounters.bootTime(), now: .now)
+        let reading = dataCounter.reading
+        if reading != dataUsage { dataUsage = reading }
+        if save, let data = try? JSONEncoder().encode(dataCounter) {
+            defaults.set(data, forKey: Self.dataCounterKey)
+        }
     }
 
     // MARK: Reading
@@ -136,10 +167,11 @@ final class SystemMonitor {
 #if DEBUG
 extension SystemMonitor {
     /// For snapshots of the warning colors.
-    func setPreview(storage: StorageReading?, memory: MemoryReading?) {
+    func setPreview(storage: StorageReading?, memory: MemoryReading?, dataUsage: DataUsageReading? = nil) {
         pollTask?.cancel()
         self.storage = storage
         self.memory = memory
+        if let dataUsage { self.dataUsage = dataUsage }
     }
 }
 #endif
@@ -157,6 +189,13 @@ enum ByteFormat {
         if gigabytes >= 10 { return "\(Int(gigabytes.rounded())) GB" }
         if gigabytes >= 1 { return "\(oneDecimal(gigabytes)) GB" }
         return "\(Int((Double(bytes) / 1_000_000).rounded())) MB"
+    }
+
+    /// Network traffic in decimal units: "1.4 GB", "640 MB", "1.5 MB", "12 KB".
+    static func data(_ bytes: Int64) -> String {
+        if bytes >= 10_000_000 { return storage(bytes) }
+        if bytes >= 1_000_000 { return "\(oneDecimal(Double(bytes) / 1_000_000)) MB" }
+        return "\(Int((Double(bytes) / 1000).rounded())) KB"
     }
 
     /// "11.2 GB", "16 GB", "640 MB"

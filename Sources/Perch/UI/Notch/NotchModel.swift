@@ -207,7 +207,7 @@ final class NotchModel {
         static let tileHeight: CGFloat = 50
         static let tileSpacing: CGFloat = 8
         static let tileColumns = 3
-        /// The storage and memory gauges under the tiles.
+        /// The storage, memory and network tiles under the switches.
         static let readingsGap: CGFloat = 8
         static let trackHeight: CGFloat = 32
         static let rowHeight: CGFloat = 40
@@ -282,10 +282,9 @@ final class NotchModel {
         return List.primaryHeight + List.controlsGap + rows * List.tileHeight + (rows - 1) * List.tileSpacing
     }
 
-    /// The storage and memory gauges; nothing until the first reading.
+    /// The storage, memory and network tiles; nothing until the first reading.
     var readingsHeight: CGFloat {
-        let system = app.system
-        guard system.storage != nil || system.memory != nil else { return 0 }
+        guard app.system.hasReadings else { return 0 }
         return List.readingsGap + List.tileHeight
     }
 

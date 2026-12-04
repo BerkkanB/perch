@@ -194,3 +194,88 @@ final class SystemReadingTests: XCTestCase {
         XCTAssertEqual(MemoryReading(total: 0, used: 10, swapUsed: 0, pressure: .normal).usedFraction, 0)
     }
 }
+
+final class DataUsageTests: XCTestCase {
+    typealias Counters = DataUsageCounter.Counters
+
+    private let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Istanbul")!
+        return calendar
+    }()
+
+    private func date(_ day: Int, _ hour: Int) -> Date {
+        calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour))!
+    }
+
+    func testTheFirstReadingOnlySetsTheStartingPoint() {
+        let boot = date(1, 8)
+        var counter = DataUsageCounter(day: calendar.startOfDay(for: date(4, 9)))
+        counter.record(["en0": Counters(received: 5_000, sent: 1_000)], boot: boot, now: date(4, 9), calendar: calendar)
+        XCTAssertEqual(counter.reading, DataUsageReading(received: 0, sent: 0))
+
+        counter.record(["en0": Counters(received: 8_000, sent: 1_500)], boot: boot, now: date(4, 10), calendar: calendar)
+        XCTAssertEqual(counter.reading, DataUsageReading(received: 3_000, sent: 500))
+    }
+
+    func testANewDayStartsFromZero() {
+        let boot = date(1, 8)
+        var counter = DataUsageCounter(day: calendar.startOfDay(for: date(3, 22)))
+        counter.record(["en0": Counters(received: 1_000, sent: 100)], boot: boot, now: date(3, 22), calendar: calendar)
+        counter.record(["en0": Counters(received: 4_000, sent: 400)], boot: boot, now: date(3, 23), calendar: calendar)
+        XCTAssertEqual(counter.reading.total, 3_300)
+
+        counter.record(["en0": Counters(received: 4_500, sent: 450)], boot: boot, now: date(4, 0), calendar: calendar)
+        XCTAssertEqual(counter.reading, DataUsageReading(received: 500, sent: 50))
+        XCTAssertEqual(counter.day, calendar.startOfDay(for: date(4, 0)))
+    }
+
+    func testARestartCountsEverythingSinceBoot() {
+        var counter = DataUsageCounter(day: calendar.startOfDay(for: date(4, 9)))
+        counter.record(["en0": Counters(received: 900_000, sent: 9_000)], boot: date(1, 8), now: date(4, 9), calendar: calendar)
+        // After the restart the counters are higher than before, but they started over.
+        counter.record(["en0": Counters(received: 2_000_000, sent: 20_000)], boot: date(4, 12), now: date(4, 13), calendar: calendar)
+        XCTAssertEqual(counter.reading, DataUsageReading(received: 2_000_000, sent: 20_000))
+    }
+
+    func testAnInterfaceThatResetsOrAppearsIsHandled() {
+        let boot = date(1, 8)
+        var counter = DataUsageCounter(day: calendar.startOfDay(for: date(4, 9)))
+        counter.record(["en0": Counters(received: 10_000, sent: 1_000)], boot: boot, now: date(4, 9), calendar: calendar)
+        counter.record(
+            ["en0": Counters(received: 2_000, sent: 200), "en5": Counters(received: 70_000, sent: 7_000)],
+            boot: boot, now: date(4, 10), calendar: calendar
+        )
+        XCTAssertEqual(counter.reading, DataUsageReading(received: 2_000, sent: 200))
+
+        counter.record(
+            ["en0": Counters(received: 3_000, sent: 300), "en5": Counters(received: 71_000, sent: 7_100)],
+            boot: boot, now: date(4, 11), calendar: calendar
+        )
+        XCTAssertEqual(counter.reading, DataUsageReading(received: 4_000, sent: 400))
+    }
+
+    func testItSurvivesBeingSaved() throws {
+        var counter = DataUsageCounter(day: calendar.startOfDay(for: date(4, 9)))
+        counter.record(["en0": Counters(received: 1, sent: 1)], boot: date(1, 8), now: date(4, 9), calendar: calendar)
+        counter.record(["en0": Counters(received: 501, sent: 51)], boot: date(1, 8), now: date(4, 10), calendar: calendar)
+        var restored = try JSONDecoder().decode(DataUsageCounter.self, from: JSONEncoder().encode(counter))
+        XCTAssertEqual(restored, counter)
+        restored.record(["en0": Counters(received: 1_501, sent: 151)], boot: date(1, 8), now: date(4, 11), calendar: calendar)
+        XCTAssertEqual(restored.reading, DataUsageReading(received: 1_500, sent: 150))
+    }
+
+    func testDataSizes() {
+        XCTAssertEqual(ByteFormat.data(1_440_000_000), "1.4 GB")
+        XCTAssertEqual(ByteFormat.data(640_000_000), "640 MB")
+        XCTAssertEqual(ByteFormat.data(1_520_000), "1.5 MB")
+        XCTAssertEqual(ByteFormat.data(12_400), "12 KB")
+    }
+
+    func testTheInterfacesCanBeRead() {
+        // Every Mac has at least en0; the counters only grow.
+        let first = NetworkCounters.read()
+        XCTAssertNotNil(first["en0"])
+        XCTAssertNotNil(NetworkCounters.bootTime())
+    }
+}

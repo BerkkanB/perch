@@ -470,8 +470,8 @@ struct ControlTile: View {
     }
 }
 
-/// Startup disk and memory as two gauges under the switches. Storage opens its pane in System
-/// Settings, Memory opens Activity Monitor.
+/// Startup disk, memory and today's network traffic as tiles under the switches. Storage opens
+/// its pane in System Settings, Memory and Network open Activity Monitor.
 struct SystemReadings: View {
     @Environment(AppModel.self) private var app
 
@@ -482,6 +482,7 @@ struct SystemReadings: View {
                     symbol: "internaldrive.fill",
                     title: "Storage",
                     value: "\(ByteFormat.storage(storage.available)) free",
+                    shortValue: ByteFormat.storage(storage.available),
                     fraction: storage.usedFraction,
                     tint: Self.color(for: storage.level),
                     isAlert: storage.level != .ok,
@@ -499,6 +500,19 @@ struct SystemReadings: View {
                     tint: Self.color(for: memory.pressure),
                     isAlert: memory.pressure != .normal,
                     help: memoryHelp(memory),
+                    action: openActivityMonitor
+                )
+            }
+            if let usage = app.system.dataUsage {
+                GaugeTile(
+                    symbol: "arrow.up.arrow.down",
+                    title: "Network",
+                    value: "\(ByteFormat.data(usage.total)) today",
+                    shortValue: ByteFormat.data(usage.total),
+                    detail: Text("\(Image(systemName: "arrow.down")) \(ByteFormat.data(usage.received))  \(Image(systemName: "arrow.up")) \(ByteFormat.data(usage.sent))"),
+                    tint: Palette.good,
+                    isAlert: false,
+                    help: "\(ByteFormat.data(usage.received)) downloaded and \(ByteFormat.data(usage.sent)) uploaded since midnight, over Wi-Fi, Ethernet and tethering. Click to open Activity Monitor.",
                     action: openActivityMonitor
                 )
             }
@@ -544,14 +558,17 @@ struct SystemReadings: View {
 }
 
 /// A tile with a reading and a thin bar under it: "Storage · 82 GB free", the bar filled to how
-/// much is used. The symbol takes the bar's color only when the reading needs attention.
+/// much is used, or a line of detail in place of the bar. The symbol takes the bar's color only
+/// when the reading needs attention, and gives way where the tile is too narrow for it.
 struct GaugeTile: View {
     let symbol: String
     let title: String
     let value: String
     /// Shown instead of `value` where it doesn't fit, as in the narrower menu bar panel.
     var shortValue: String?
-    let fraction: Double
+    /// How full the bar is; nil shows `detail` instead.
+    var fraction: Double?
+    var detail: Text?
     let tint: Color
     let isAlert: Bool
     let help: String
@@ -563,33 +580,10 @@ struct GaugeTile: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(isAlert ? tint : Color.white.opacity(0.85))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(isAlert ? tint.opacity(0.18) : Color.white.opacity(0.1)))
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(title)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Ink.primary)
-                            .fixedSize()
-                        Spacer(minLength: 4)
-                        ViewThatFits(in: .horizontal) {
-                            Text(value)
-                            if let shortValue { Text(shortValue) }
-                        }
-                        .font(.system(size: 11.5, weight: isAlert ? .semibold : .regular))
-                        .foregroundStyle(isAlert ? tint : Ink.secondary)
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                    }
-                    .lineLimit(1)
-                    GaugeBar(fraction: fraction, tint: tint)
-                }
+            ViewThatFits(in: .horizontal) {
+                content(showsSymbol: true)
+                content(showsSymbol: false)
             }
-            .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(shape.fill(Color.white.opacity(isHovered ? 0.09 : 0.06)))
             .overlay(shape.strokeBorder(isAlert ? tint.opacity(0.3) : Color.white.opacity(0.05), lineWidth: 0.5))
@@ -606,6 +600,47 @@ struct GaugeTile: View {
         .accessibilityValue(value)
         .accessibilityHint(help)
         .accessibilityAddTraits(.isButton)
+    }
+
+    private func content(showsSymbol: Bool) -> some View {
+        HStack(spacing: 10) {
+            if showsSymbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(isAlert ? tint : Color.white.opacity(0.85))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(isAlert ? tint.opacity(0.18) : Color.white.opacity(0.1)))
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline, spacing: showsSymbol ? 6 : 4) {
+                    Text(title)
+                        .font(.system(size: showsSymbol ? 13 : 12.5, weight: .semibold))
+                        .foregroundStyle(Ink.primary)
+                        .fixedSize()
+                    Spacer(minLength: showsSymbol ? 4 : 2)
+                    ViewThatFits(in: .horizontal) {
+                        Text(value)
+                        if let shortValue { Text(shortValue) }
+                    }
+                    .font(.system(size: 11.5, weight: isAlert ? .semibold : .regular))
+                    .foregroundStyle(isAlert ? tint : Ink.secondary)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                }
+                .lineLimit(1)
+                if let fraction {
+                    GaugeBar(fraction: fraction, tint: tint)
+                } else if let detail {
+                    detail
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Ink.tertiary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .frame(height: 4)
+                }
+            }
+        }
+        .padding(.horizontal, showsSymbol ? 10 : 8)
     }
 }
 

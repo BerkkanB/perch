@@ -101,7 +101,7 @@ private struct NotchListContent: View {
 
             ControlsSection()
 
-            if app.system.storage != nil || app.system.memory != nil {
+            if app.system.hasReadings {
                 SystemReadings()
                     .padding(.top, Layout.readingsGap)
             }

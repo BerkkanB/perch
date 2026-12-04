@@ -136,7 +136,8 @@ private struct Snapshotter {
         let gigabyte = ByteFormat.gigabyte, gibibyte = ByteFormat.gibibyte
         model.system.setPreview(
             storage: StorageReading(total: 494 * gigabyte, available: 8 * gigabyte),
-            memory: MemoryReading(total: 16 * gibibyte, used: 14 * gibibyte + gibibyte / 2, swapUsed: 3 * gibibyte, pressure: .warning)
+            memory: MemoryReading(total: 16 * gibibyte, used: 14 * gibibyte + gibibyte / 2, swapUsed: 3 * gibibyte, pressure: .warning),
+            dataUsage: DataUsageReading(received: 3_240_000_000, sent: 412_000_000)
         )
         await wait(500)
         capture(notch.canvasWindow, as: "notch-expanded-low-storage", background: .menuBar)
