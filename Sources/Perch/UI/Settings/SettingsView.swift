@@ -2,12 +2,13 @@ import SwiftUI
 
 /// The tabs of the Settings window. Each is a grouped form, like System Settings.
 enum SettingsTab: CaseIterable {
-    case general, agents, standby, shortcuts, stayAwake, permissions
+    case general, agents, data, standby, shortcuts, stayAwake, permissions
 
     var title: String {
         switch self {
         case .general: "General"
         case .agents: "Agents"
+        case .data: "Data"
         case .standby: "StandBy"
         case .shortcuts: "Shortcuts"
         case .stayAwake: "Stay Awake"
@@ -19,6 +20,7 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: "gearshape"
         case .agents: "sparkle"
+        case .data: "arrow.up.arrow.down"
         case .standby: "moon.stars"
         case .shortcuts: "command"
         case .stayAwake: "sun.max"
@@ -30,6 +32,7 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: 400
         case .agents: 272
+        case .data: 560
         case .standby: 350
         case .shortcuts: 236
         case .stayAwake: 268
@@ -42,6 +45,7 @@ enum SettingsTab: CaseIterable {
         switch self {
         case .general: GeneralSettings()
         case .agents: AgentSettings()
+        case .data: DataSettings()
         case .standby: StandBySettings()
         case .shortcuts: ShortcutSettings()
         case .stayAwake: StayAwakeSettings()

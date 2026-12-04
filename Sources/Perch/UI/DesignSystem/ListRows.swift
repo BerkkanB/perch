@@ -471,7 +471,7 @@ struct ControlTile: View {
 }
 
 /// Startup disk, memory and today's network traffic as tiles under the switches. Storage opens
-/// its pane in System Settings, Memory and Network open Activity Monitor.
+/// its pane in System Settings, Memory opens Activity Monitor, and Network lists today's apps.
 struct SystemReadings: View {
     @Environment(AppModel.self) private var app
 
@@ -512,8 +512,8 @@ struct SystemReadings: View {
                     detail: Text("\(Image(systemName: "arrow.down")) \(ByteFormat.data(usage.received))  \(Image(systemName: "arrow.up")) \(ByteFormat.data(usage.sent))"),
                     tint: Palette.good,
                     isAlert: false,
-                    help: "\(ByteFormat.data(usage.received)) downloaded and \(ByteFormat.data(usage.sent)) uploaded since midnight, over Wi-Fi, Ethernet and tethering. Click to open Activity Monitor.",
-                    action: openActivityMonitor
+                    help: "\(ByteFormat.data(usage.received)) downloaded and \(ByteFormat.data(usage.sent)) uploaded since midnight, over Wi-Fi, Ethernet and tethering. Click to see which apps used it.",
+                    action: { withAnimation(Motion.hover) { app.traffic.showsApps.toggle() } }
                 )
             }
         }

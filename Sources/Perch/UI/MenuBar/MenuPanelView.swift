@@ -30,6 +30,9 @@ struct MenuPanelView: View {
             if app.system.hasReadings {
                 SystemReadings()
                     .padding(.top, Layout.readingsGap)
+                if app.traffic.showsApps {
+                    TrafficAppsList()
+                }
             }
 
             if let notice = primary.notice {

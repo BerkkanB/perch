@@ -104,6 +104,9 @@ private struct NotchListContent: View {
             if app.system.hasReadings {
                 SystemReadings()
                     .padding(.top, Layout.readingsGap)
+                if app.traffic.showsApps {
+                    TrafficAppsList()
+                }
             }
 
             Spacer(minLength: 0)

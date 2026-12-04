@@ -282,10 +282,15 @@ final class NotchModel {
         return List.primaryHeight + List.controlsGap + rows * List.tileHeight + (rows - 1) * List.tileSpacing
     }
 
-    /// The storage, memory and network tiles; nothing until the first reading.
+    /// The storage, memory and network tiles, and today's apps when they're open; nothing until
+    /// the first reading.
     var readingsHeight: CGFloat {
         guard app.system.hasReadings else { return 0 }
-        return List.readingsGap + List.tileHeight
+        var height = List.readingsGap + List.tileHeight
+        if app.traffic.showsApps {
+            height += TrafficAppsList.height(appCount: app.traffic.today?.apps.count ?? 0)
+        }
+        return height
     }
 
     /// The agent sessions block, divider included; nothing when there are no sessions.

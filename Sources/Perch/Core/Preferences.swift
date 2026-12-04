@@ -34,6 +34,11 @@ final class Preferences {
     var agentApprovalsSkipWhenInFront: Bool { didSet { save(agentApprovalsSkipWhenInFront, .agentApprovalsSkipWhenInFront) } }
     var agentShowsFinished: Bool { didSet { save(agentShowsFinished, .agentShowsFinished) } }
 
+    // Data alerts, in megabytes; 0 means off.
+    var dataDailyLimitMB: Int { didSet { save(dataDailyLimitMB, .dataDailyLimitMB) } }
+    /// For one app within `DataAlerts.window`.
+    var dataAppLimitMB: Int { didSet { save(dataAppLimitMB, .dataAppLimitMB) } }
+
     // Bookkeeping
     var hasLaunchedBefore: Bool { didSet { save(hasLaunchedBefore, .hasLaunchedBefore) } }
     var installedRuleDigest: String? { didSet { save(installedRuleDigest, .installedRuleDigest) } }
@@ -69,6 +74,8 @@ final class Preferences {
             Key.standbyRequiresAuth.rawValue: true,
             Key.standbyLockAfterMinutes.rawValue: 10,
             Key.agentShowsFinished.rawValue: true,
+            Key.dataDailyLimitMB.rawValue: 0,
+            Key.dataAppLimitMB.rawValue: 1000,
         ])
 
         notchEnabled = defaults.bool(forKey: Key.notchEnabled.rawValue)
@@ -87,6 +94,8 @@ final class Preferences {
         standbyRequiresAuth = defaults.bool(forKey: Key.standbyRequiresAuth.rawValue)
         standbyLockAfterMinutes = defaults.integer(forKey: Key.standbyLockAfterMinutes.rawValue)
         agentShowsFinished = defaults.bool(forKey: Key.agentShowsFinished.rawValue)
+        dataDailyLimitMB = defaults.integer(forKey: Key.dataDailyLimitMB.rawValue)
+        dataAppLimitMB = defaults.integer(forKey: Key.dataAppLimitMB.rawValue)
         hasLaunchedBefore = defaults.bool(forKey: Key.hasLaunchedBefore.rawValue)
         installedRuleDigest = defaults.string(forKey: Key.installedRuleDigest.rawValue)
         shortcuts = defaults.data(forKey: Key.shortcuts.rawValue)
@@ -113,6 +122,7 @@ final class Preferences {
         case menuBarShowsCountdown
         case batteryGuardEnabled, batteryGuardThreshold, heatGuardEnabled, restoreSleepOnQuit
         case agentApprovalsInNotch, agentApprovalsSkipWhenInFront, agentShowsFinished
+        case dataDailyLimitMB, dataAppLimitMB
         case standbyIdleMinutes, standbyRequiresAuth, standbyLockAfterMinutes
         case hasLaunchedBefore, installedRuleDigest, shortcuts
     }

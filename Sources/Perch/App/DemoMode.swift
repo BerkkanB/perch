@@ -141,6 +141,24 @@ private struct Snapshotter {
         )
         await wait(500)
         capture(notch.canvasWindow, as: "notch-expanded-low-storage", background: .menuBar)
+
+        // Today's apps under the Network tile.
+        let today = Calendar.current.startOfDay(for: .now)
+        let apps = [
+            AppUsage(id: "com.brave.Browser", name: "Brave Browser", path: "/Applications/Brave Browser.app", received: 2_410_000_000, sent: 96_000_000),
+            AppUsage(id: "com.tinyspeck.slackmacgap", name: "Slack", path: "/Applications/Slack.app", received: 312_000_000, sent: 41_000_000),
+            AppUsage(id: "process:claude", name: "claude", received: 88_000_000, sent: 164_000_000),
+            AppUsage(id: "process:mDNSResponder", name: "DNS (macOS)", received: 61_000_000, sent: 9_000_000),
+            AppUsage(id: "com.apple.Music", name: "Music", path: "/System/Applications/Music.app", received: 48_000_000, sent: 1_200_000),
+            AppUsage(id: "com.apple.mail", name: "Mail", path: "/System/Applications/Mail.app", received: 12_000_000, sent: 3_000_000),
+        ]
+        model.traffic.setPreview(
+            TrafficLog(previewDays: [DayTraffic(day: today, received: 3_240_000_000, sent: 412_000_000, apps: Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) }))]),
+            showsApps: true
+        )
+        await wait(500)
+        capture(notch.canvasWindow, as: "notch-expanded-traffic", background: .menuBar)
+        model.traffic.showsApps = false
         model.system.start()
 
         // The opening and closing motion, frame by frame.

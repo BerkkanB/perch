@@ -12,6 +12,7 @@ final class AppModel {
     let power = PowerMonitor()
     let system = SystemMonitor()
     let hud = HUDCenter()
+    let traffic: TrafficMonitor
     let access: PrivilegedAccess
     let loginItem = LoginItem()
     let hotKeys = HotKeyCenter.shared
@@ -22,6 +23,7 @@ final class AppModel {
 
     // Hooks the AppDelegate fills in, so views can reach windows they don't own.
     @ObservationIgnored var openSettings: () -> Void = {}
+    @ObservationIgnored var openSettingsTab: (SettingsTab) -> Void = { _ in }
     @ObservationIgnored var toggleMenu: () -> Void = {}
     @ObservationIgnored var openStandBy: () -> Void = {}
     @ObservationIgnored var closeTransientUI: () -> Void = {}
@@ -30,6 +32,7 @@ final class AppModel {
         prefs = Preferences(defaults: defaults)
         access = PrivilegedAccess(prefs: prefs)
         agents = AgentCenter(prefs: prefs, hud: hud)
+        traffic = TrafficMonitor(prefs: prefs, system: system, hud: hud)
 
         let context = ModuleContext(prefs: prefs, access: access, power: power, hud: hud, defaults: defaults)
         stayAwake = StayAwakeModule(context: context)
@@ -56,6 +59,7 @@ final class AppModel {
         // Snapshot runs of a debug build must not take the agent socket from the running app.
         if !CommandLine.arguments.contains("--snapshot") {
             agents.start()
+            traffic.start()
         }
     }
 
@@ -114,6 +118,7 @@ final class AppModel {
 
     func prepareForQuit() async {
         agents.stop()
+        traffic.stop()
         for module in modules {
             await module.prepareForQuit()
         }

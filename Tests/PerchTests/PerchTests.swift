@@ -279,3 +279,116 @@ final class DataUsageTests: XCTestCase {
         XCTAssertNotNil(NetworkCounters.bootTime())
     }
 }
+
+final class AppTrafficTests: XCTestCase {
+    private let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Istanbul")!
+        return calendar
+    }()
+
+    private func date(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute))!
+    }
+
+    /// Helpers count for their app; other processes by name.
+    private func identify(_ sample: ProcessSample) -> AppIdentity {
+        sample.name.hasPrefix("Slack")
+            ? AppIdentity(id: "com.tinyspeck.slackmacgap", name: "Slack", path: "/Applications/Slack.app")
+            : AppIdentity(id: "process:\(sample.name)", name: sample.name)
+    }
+
+    func testNettopOutputIsParsed() {
+        let text = """
+        ,bytes_in,bytes_out,
+        Slack Helper.885,125637,43152,
+        mDNSResponder.448,1354158410,53805841,
+        odd,name.12,5,6,
+        garbage line
+        """
+        XCTAssertEqual(ProcessTraffic.parse(text), [
+            ProcessSample(pid: 885, name: "Slack Helper", received: 125_637, sent: 43_152),
+            ProcessSample(pid: 448, name: "mDNSResponder", received: 1_354_158_410, sent: 53_805_841),
+            ProcessSample(pid: 12, name: "odd,name", received: 5, sent: 6),
+        ])
+    }
+
+    func testSamplesAddUpPerAppAndNewProcessesCountInFull() {
+        let boot = date(1, 8)
+        var log = TrafficLog()
+        log.record([ProcessSample(pid: 1, name: "Slack Helper", received: 1_000, sent: 100)], identify: identify, boot: boot, now: date(4, 9), calendar: calendar)
+        XCTAssertTrue(log.today(now: date(4, 9), calendar: calendar)?.apps.isEmpty ?? true, "the first sample is only a starting point")
+
+        let used = log.record([
+            ProcessSample(pid: 1, name: "Slack Helper", received: 1_500, sent: 150),
+            ProcessSample(pid: 2, name: "Slack Helper (GPU)", received: 300, sent: 30),
+            ProcessSample(pid: 3, name: "curl", received: 9_000, sent: 90),
+        ], identify: identify, boot: boot, now: date(4, 9, 1), calendar: calendar)
+
+        XCTAssertEqual(used["com.tinyspeck.slackmacgap"]?.received, 800)
+        let today = try! XCTUnwrap(log.today(now: date(4, 9, 1), calendar: calendar))
+        XCTAssertEqual(today.rankedApps.map(\.name), ["curl", "Slack"])
+        XCTAssertEqual(today.apps["com.tinyspeck.slackmacgap"]?.sent, 80)
+    }
+
+    func testDaysRollOverAndOnlyThirtyAreKept() {
+        let boot = date(1, 8)
+        var log = TrafficLog()
+        var counter: UInt64 = 0
+        for day in 1...31 {
+            counter += 1_000
+            log.record([ProcessSample(pid: 1, name: "curl", received: counter, sent: 0)], identify: identify, boot: boot,
+                       now: calendar.date(byAdding: .day, value: day, to: date(1, 12))!, calendar: calendar)
+        }
+        XCTAssertEqual(log.days.count, TrafficLog.keptDays)
+        XCTAssertEqual(log.days.last?.apps["process:curl"]?.received, 1_000)
+    }
+
+    func testARestartCountsEveryProcessInFull() {
+        var log = TrafficLog()
+        log.record([ProcessSample(pid: 1, name: "curl", received: 50_000, sent: 0)], identify: identify, boot: date(1, 8), now: date(4, 9), calendar: calendar)
+        log.record([ProcessSample(pid: 1, name: "curl", received: 70_000, sent: 0)], identify: identify, boot: date(4, 10), now: date(4, 11), calendar: calendar)
+        XCTAssertEqual(log.today(now: date(4, 11), calendar: calendar)?.apps["process:curl"]?.received, 70_000)
+    }
+
+    func testTheDailyLimitAlertsOnceADay() {
+        var alerts = DataAlerts()
+        let limit: Int64 = 5_000_000_000
+        XCTAssertEqual(alerts.check(todayTotal: 4_900_000_000, sample: [:], dailyLimit: limit, appLimit: 0, now: date(4, 9), calendar: calendar), [])
+        XCTAssertEqual(alerts.check(todayTotal: 5_100_000_000, sample: [:], dailyLimit: limit, appLimit: 0, now: date(4, 10), calendar: calendar),
+                       [.dailyLimit(total: 5_100_000_000, limit: limit)])
+        XCTAssertEqual(alerts.check(todayTotal: 6_000_000_000, sample: [:], dailyLimit: limit, appLimit: 0, now: date(4, 11), calendar: calendar), [])
+        // Raising the limit past today's total arms it again.
+        XCTAssertEqual(alerts.check(todayTotal: 10_500_000_000, sample: [:], dailyLimit: 10_000_000_000, appLimit: 0, now: date(4, 12), calendar: calendar).count, 1)
+        XCTAssertEqual(alerts.check(todayTotal: 5_200_000_000, sample: [:], dailyLimit: limit, appLimit: 0, now: date(5, 12), calendar: calendar).count, 1)
+    }
+
+    func testAnAppAlertsWhenItUsesALotInTenMinutesThenWaitsAnHour() {
+        var alerts = DataAlerts()
+        let limit: Int64 = 500_000_000
+        func sample(_ bytes: Int64) -> [String: AppUsage] {
+            ["com.brave.Browser": AppUsage(id: "com.brave.Browser", name: "Brave Browser", received: bytes)]
+        }
+        XCTAssertEqual(alerts.check(todayTotal: 0, sample: sample(200_000_000), dailyLimit: 0, appLimit: limit, now: date(4, 9, 0), calendar: calendar), [])
+        XCTAssertEqual(alerts.check(todayTotal: 0, sample: sample(200_000_000), dailyLimit: 0, appLimit: limit, now: date(4, 9, 5), calendar: calendar), [])
+        XCTAssertEqual(alerts.check(todayTotal: 0, sample: sample(200_000_000), dailyLimit: 0, appLimit: limit, now: date(4, 9, 9), calendar: calendar),
+                       [.app(name: "Brave Browser", bytes: 600_000_000)])
+        XCTAssertEqual(alerts.check(todayTotal: 0, sample: sample(900_000_000), dailyLimit: 0, appLimit: limit, now: date(4, 9, 30), calendar: calendar), [])
+        XCTAssertEqual(alerts.check(todayTotal: 0, sample: sample(900_000_000), dailyLimit: 0, appLimit: limit, now: date(4, 10, 10), calendar: calendar).count, 1)
+    }
+
+    func testSlowUseSpreadOverMoreThanTenMinutesDoesNotAlert() {
+        var alerts = DataAlerts()
+        for minute in stride(from: 0, to: 60, by: 6) {
+            let sample = ["process:curl": AppUsage(id: "process:curl", name: "curl", received: 200_000_000)]
+            XCTAssertEqual(alerts.check(todayTotal: 0, sample: sample, dailyLimit: 0, appLimit: 500_000_000, now: date(4, 9, minute), calendar: calendar), [])
+        }
+    }
+
+    func testRealProcessesCanBeReadAndNamed() {
+        let samples = ProcessTraffic.read()
+        XCTAssertFalse(samples.isEmpty)
+        let finder = ProcessTraffic.identify(ProcessSample(pid: getpid(), name: "xctest", received: 0, sent: 0))
+        XCTAssertFalse(finder.name.isEmpty)
+    }
+}
