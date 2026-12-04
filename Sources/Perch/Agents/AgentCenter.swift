@@ -21,6 +21,8 @@ final class AgentCenter {
     /// Permission requests kept open until they're answered, by approval id.
     @ObservationIgnored private var held: [UUID: HeldRequest] = [:]
     @ObservationIgnored private var cleanupTimer: Timer?
+    /// The bundle id of the app in front; replaced in tests.
+    @ObservationIgnored var frontmostBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
     /// Event names and session ids only (never prompts or commands): `log show --predicate 'subsystem == "com.berkkanbutun.perch"' --info`.
     @ObservationIgnored private let log = Logger(subsystem: "com.berkkanbutun.perch", category: "agents")
 
@@ -222,7 +224,7 @@ final class AgentCenter {
             session.state = .working
         case "PermissionRequest":
             if let old = session.approval { held.removeValue(forKey: old.id)?.reply.send(nil) }
-            if prefs.agentApprovalsInNotch {
+            if asksInNotch(terminal: session.terminal) {
                 let approval = PendingApproval(tool: tool, input: input)
                 session.approval = approval
                 held[approval.id] = HeldRequest(reply: reply, input: input)
@@ -258,6 +260,14 @@ final class AgentCenter {
         }
         sort()
         if !keepReplyOpen { reply.send(nil) }
+    }
+
+    /// Whether a permission request waits in the notch. Not while you're already in the app the
+    /// agent runs in (its terminal, editor or the Claude app): its own prompt is right there.
+    private func asksInNotch(terminal: TerminalInfo?) -> Bool {
+        guard prefs.agentApprovalsInNotch else { return false }
+        guard prefs.agentApprovalsSkipWhenInFront, let bundleID = terminal?.bundleID else { return true }
+        return frontmostBundleID() != bundleID
     }
 
     private func clearApproval(of sessionID: String) {

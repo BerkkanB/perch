@@ -147,6 +147,11 @@ struct AgentSettings: View {
                     Text("Ask for approvals in the notch")
                     Text("Otherwise Claude Code asks in its terminal as usual.")
                 }
+                Toggle(isOn: $prefs.agentApprovalsSkipWhenInFront) {
+                    Text("Not while I'm in the agent's app")
+                    Text("When its terminal, editor or the Claude app is in front, Claude Code asks there instead.")
+                }
+                .disabled(!prefs.agentApprovalsInNotch)
                 Toggle("Show a message when an agent finishes", isOn: $prefs.agentShowsFinished)
             }
         }

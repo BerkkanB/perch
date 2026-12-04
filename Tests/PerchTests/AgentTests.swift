@@ -145,6 +145,31 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(center.sessions.first?.state, .working)
     }
 
+    @MainActor
+    func testApprovalsStayInTheAgentsAppWhileItIsInFront() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let prefs = Preferences(defaults: defaults)
+        let center = AgentCenter(prefs: prefs, hud: HUDCenter())
+        var frontmost = "com.mitchellh.ghostty"
+        center.frontmostBundleID = { frontmost }
+        let request: [String: Any] = ["hook_event_name": "PermissionRequest", "session_id": "a", "tool_name": "Bash", "tool_input": ["command": "ls"]]
+        let ghostty = ["TERM_PROGRAM": "ghostty"]
+
+        center.simulate(request, environment: ghostty)
+        XCTAssertNil(center.pendingApproval)
+        XCTAssertEqual(center.sessions.first?.state, .waiting)
+
+        frontmost = "com.apple.Safari"
+        center.simulate(request, environment: ghostty)
+        XCTAssertNotNil(center.pendingApproval)
+
+        center.dismiss("claude:a")
+        frontmost = "com.mitchellh.ghostty"
+        prefs.agentApprovalsSkipWhenInFront = false
+        center.simulate(request, environment: ghostty)
+        XCTAssertNotNil(center.pendingApproval)
+    }
+
     func testLongCommandsKeepEveryLine() {
         let command = "git add -A &&\n  git commit -m 'Release 2.0' &&\n  git push origin main"
         XCTAssertEqual(ToolDescription.detail(tool: "Bash", input: ["command": command + "\n"]), command)

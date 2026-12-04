@@ -30,6 +30,8 @@ final class Preferences {
 
     // Coding agents
     var agentApprovalsInNotch: Bool { didSet { save(agentApprovalsInNotch, .agentApprovalsInNotch) } }
+    /// Leave approvals to the agent's own prompt while the app it runs in is in front.
+    var agentApprovalsSkipWhenInFront: Bool { didSet { save(agentApprovalsSkipWhenInFront, .agentApprovalsSkipWhenInFront) } }
     var agentShowsFinished: Bool { didSet { save(agentShowsFinished, .agentShowsFinished) } }
 
     // Bookkeeping
@@ -62,6 +64,7 @@ final class Preferences {
             Key.heatGuardEnabled.rawValue: true,
             Key.restoreSleepOnQuit.rawValue: false,
             Key.agentApprovalsInNotch.rawValue: true,
+            Key.agentApprovalsSkipWhenInFront.rawValue: true,
             Key.standbyIdleMinutes.rawValue: 0,
             Key.standbyRequiresAuth.rawValue: true,
             Key.standbyLockAfterMinutes.rawValue: 10,
@@ -79,6 +82,7 @@ final class Preferences {
         heatGuardEnabled = defaults.bool(forKey: Key.heatGuardEnabled.rawValue)
         restoreSleepOnQuit = defaults.bool(forKey: Key.restoreSleepOnQuit.rawValue)
         agentApprovalsInNotch = defaults.bool(forKey: Key.agentApprovalsInNotch.rawValue)
+        agentApprovalsSkipWhenInFront = defaults.bool(forKey: Key.agentApprovalsSkipWhenInFront.rawValue)
         standbyIdleMinutes = defaults.integer(forKey: Key.standbyIdleMinutes.rawValue)
         standbyRequiresAuth = defaults.bool(forKey: Key.standbyRequiresAuth.rawValue)
         standbyLockAfterMinutes = defaults.integer(forKey: Key.standbyLockAfterMinutes.rawValue)
@@ -108,7 +112,7 @@ final class Preferences {
         case notchEnabled, notchExpandsOnHover, notchShowsBadge, notchShowsHUD, notchShowsAgentActivity
         case menuBarShowsCountdown
         case batteryGuardEnabled, batteryGuardThreshold, heatGuardEnabled, restoreSleepOnQuit
-        case agentApprovalsInNotch, agentShowsFinished
+        case agentApprovalsInNotch, agentApprovalsSkipWhenInFront, agentShowsFinished
         case standbyIdleMinutes, standbyRequiresAuth, standbyLockAfterMinutes
         case hasLaunchedBefore, installedRuleDigest, shortcuts
     }
