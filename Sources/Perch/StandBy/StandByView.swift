@@ -1,3 +1,4 @@
+import LocalAuthentication
 import SwiftUI
 
 /// Where StandBy's content is in its entrance or exit. `StandByController` moves it along; every
@@ -16,15 +17,17 @@ final class StandByPresentation {
     var phase: Phase = .entering
     /// How long the content waits for the black to fade in before it comes in.
     var delay: Double = 0.15
+    /// Listening for a touch of the Touch ID sensor; nil when it isn't.
+    var touchID: LAContext?
 }
 
 /// StandBy's screen: a large clock and the date with a line of readings on the left, the coding
-/// agents on the right. Other screens just go black.
+/// agents on the right. Every screen shows it.
 struct StandByView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let presentation: StandByPresentation
-    let showsContent: Bool
+    let listensForTouch: Bool
     let requiresAuth: Bool
     let onDismiss: () -> Void
 
@@ -39,7 +42,7 @@ struct StandByView: View {
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onDismiss)
 
-            if showsContent {
+            Group {
                 HStack(alignment: .center, spacing: 72) {
                     clock
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -53,9 +56,20 @@ struct StandByView: View {
                 .scaleEffect(presentation.phase == .leaving && !reduceMotion ? 1.06 : 1)
                 .animation(reduceMotion ? Motion.reduced : Motion.standbyOut, value: presentation.phase == .leaving)
 
+                // Never seen, but it has to be in the window: it's what keeps the system's dialog
+                // away while the sensor listens.
+                if listensForTouch, let touchID = presentation.touchID {
+                    TouchIDView(context: touchID)
+                        .fixedSize()
+                        .id(ObjectIdentifier(touchID))
+                        .opacity(0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
                 VStack {
                     Spacer()
-                    Text(requiresAuth ? "Click or press a key, then use Touch ID to close" : "Click or press a key to close")
+                    Text(hint)
                         .font(.system(size: 13))
                         .foregroundStyle(Ink.tertiary)
                         .opacity(showsHint && presentation.phase == .shown ? 1 : 0)
@@ -67,6 +81,13 @@ struct StandByView: View {
         .environment(\.colorScheme, .dark)
         .environment(\.agentsInteractive, !requiresAuth)
         .onContinuousHover { _ in revealHint() }
+    }
+
+    private var hint: String {
+        guard requiresAuth else { return "Click or press a key to close" }
+        return presentation.touchID == nil
+            ? "Click or press a key, then use Touch ID or your password to close"
+            : "Touch the Touch ID sensor to close, or press a key to use your password"
     }
 
     private var clock: some View {
@@ -105,9 +126,26 @@ struct StandByView: View {
                     .foregroundStyle(Ink.tertiary)
                     .padding(.leading, NotchModel.List.rowInset)
             } else {
+                if let session = app.agents.sessions.first {
+                    StandByOwls(session: session)
+                        .padding(.horizontal, NotchModel.List.rowInset)
+                        .padding(.vertical, 6)
+                }
                 AgentSessionList()
+                if let session = detailedSession {
+                    SectionDivider()
+                    SessionDetails(session: session, showsLink: false)
+                }
             }
         }
+    }
+
+    /// The session whose agents and steps are listed: the one you picked, else the first, if it
+    /// has any. A request takes their room.
+    private var detailedSession: AgentSession? {
+        guard app.agents.pendingApproval == nil else { return nil }
+        if !requiresAuth, let selected = app.agents.selectedSession { return selected }
+        return app.agents.sessions.first { !$0.background.isEmpty || $0.plan != nil }
     }
 
     /// Shows the "how to close" line for a few seconds after the pointer moves.
@@ -119,6 +157,25 @@ struct StandByView: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.6)) { showsHint = false }
         }
+    }
+}
+
+/// The most important session's manager, large, with its workers beside it and what it's about to
+/// do scrolling underneath.
+private struct StandByOwls: View {
+    let session: AgentSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .bottom, spacing: 18) {
+                CharacterView(.manager(session.shownState), scale: 4)
+                WorkerRow(count: session.background.agents.count, scripts: session.background.shells.count, scale: 2)
+            }
+            if session.state == .working, let intro = session.plan?.intro {
+                MarqueeText(runs: [.init(text: intro, color: Ink.primary)], size: 16, weight: .medium)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
