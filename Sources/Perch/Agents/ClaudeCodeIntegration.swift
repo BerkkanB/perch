@@ -20,7 +20,7 @@ final class ClaudeCodeIntegration {
 
     /// Events Perch listens to. Tool events take a matcher; the rest don't.
     nonisolated static let toolEvents = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"]
-    nonisolated static let otherEvents = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "StopFailure", "SessionEnd"]
+    nonisolated static let otherEvents = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"]
 
     func refresh() {
         let settings = (try? Self.readSettings()) ?? [:]
@@ -69,17 +69,47 @@ final class ClaudeCodeIntegration {
         if !same { try? installHelper() }
     }
 
+    /// Adds the events this version of Perch listens to that the one you connected with didn't.
+    func addMissingEventsIfNeeded() {
+        guard isConnected, let settings = try? Self.readSettings() else { return }
+        let missing = Self.missingEvents(in: settings)
+        guard !missing.isEmpty else { return }
+        do {
+            try backUp()
+            try Self.writeSettings(Self.addingHooks(for: missing, to: settings, helperPath: Self.helperURL.path))
+        } catch {
+            lastError = error.localizedDescription
+        }
+        refresh()
+    }
+
     // MARK: Settings edits (pure, so they can be tested)
+
+    nonisolated static func missingEvents(in settings: [String: Any]) -> [String] {
+        let hooks = settings["hooks"] as? [String: Any] ?? [:]
+        return (toolEvents + otherEvents).filter { event in
+            !(hooks[event] as? [[String: Any]] ?? []).contains { group in
+                (group["hooks"] as? [[String: Any]] ?? []).contains(where: isPerch)
+            }
+        }
+    }
 
     nonisolated static func command(helperPath: String, _ argument: String) -> String {
         "\(PrivilegedAccess.shellQuote(helperPath)) \(argument)"
     }
 
     nonisolated static func addingPerch(to settings: [String: Any], helperPath: String) -> [String: Any] {
-        var settings = removingPerch(from: settings, restoringStatusLine: nil, keepStatusLine: true)
+        let cleaned = removingPerch(from: settings, restoringStatusLine: nil, keepStatusLine: true)
+        var settings = addingHooks(for: toolEvents + otherEvents, to: cleaned, helperPath: helperPath)
+        settings["statusLine"] = ["type": "command", "command": command(helperPath: helperPath, "statusline")]
+        return settings
+    }
+
+    nonisolated static func addingHooks(for events: [String], to settings: [String: Any], helperPath: String) -> [String: Any] {
+        var settings = settings
         var hooks = settings["hooks"] as? [String: Any] ?? [:]
 
-        for event in toolEvents + otherEvents {
+        for event in events {
             var handler: [String: Any] = ["type": "command", "command": command(helperPath: helperPath, "claude")]
             // A permission request waits for the notch; everything else must be quick.
             handler["timeout"] = event == "PermissionRequest" ? 600 : 5
@@ -90,7 +120,6 @@ final class ClaudeCodeIntegration {
             hooks[event] = groups
         }
         settings["hooks"] = hooks
-        settings["statusLine"] = ["type": "command", "command": command(helperPath: helperPath, "statusline")]
         return settings
     }
 

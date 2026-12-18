@@ -136,6 +136,37 @@ final class AgentReply: @unchecked Sendable {
     private let fd: Int32
     private let lock = NSLock()
     private var isClosed = false
+    private var hangUpSource: DispatchSourceRead?
+
+    /// Calls `handler` if the hook goes away before it gets its answer: Claude Code ends it when
+    /// the request is cancelled, and it gives up by itself after about 10 minutes.
+    func onHangUp(_ handler: @escaping @Sendable () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isClosed, fd >= 0, hangUpSource == nil else { return }
+        let fd = fd
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .utility))
+        source.setEventHandler { [weak self] in
+            // The hook sends one line and then only waits, so this is the end of the connection.
+            var byte: UInt8 = 0
+            if recv(fd, &byte, 1, MSG_DONTWAIT) == 0, self?.markClosed() == true { handler() }
+        }
+        // A descriptor may only be closed once nothing watches it any more.
+        source.setCancelHandler { close(fd) }
+        hangUpSource = source
+        source.resume()
+    }
+
+    /// Closes the connection without a reply; false if it was closed already.
+    private func markClosed() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isClosed else { return false }
+        isClosed = true
+        hangUpSource?.cancel()
+        hangUpSource = nil
+        return true
+    }
 
     init(fd: Int32) {
         self.fd = fd
@@ -161,6 +192,12 @@ final class AgentReply: @unchecked Sendable {
                 }
             }
         }
-        close(fd)
+        if let hangUpSource {
+            // Its cancel handler closes the descriptor.
+            hangUpSource.cancel()
+            self.hangUpSource = nil
+        } else {
+            close(fd)
+        }
     }
 }

@@ -30,7 +30,24 @@ func terminalDetails() -> [String: String] {
         if let name = ttyname(tty) { details["tty"] = String(cString: name) }
         close(tty)
     }
+    if let pid = agentProcess() { details["agent_pid"] = String(pid) }
     return details
+}
+
+/// The process that ran this hook, past the shell it may have run it through, so Perch can look
+/// for background commands under it.
+func agentProcess() -> pid_t? {
+    let shells: Set<String> = ["sh", "bash", "zsh", "dash", "fish"]
+    var pid = getppid()
+    for _ in 0..<5 where pid > 1 {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        let name = withUnsafeBytes(of: info.pbi_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        if !shells.contains(name) { return pid }
+        pid = pid_t(info.pbi_ppid)
+    }
+    return nil
 }
 
 /// Sends one JSON line and returns the reply, or nil if Perch can't be reached.

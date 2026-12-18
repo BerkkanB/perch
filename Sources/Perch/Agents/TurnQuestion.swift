@@ -1,0 +1,82 @@
+import Foundation
+
+/// The question an agent ends its turn with, in the Claude app's next-step box: "Commit and push
+/// with only the timeout added?" with a button or two. It comes with a call to the app's
+/// `wrap_up` tool. Unlike a permission request nothing waits for the answer, which is simply your
+/// next message, so it can only be given in the app.
+struct TurnQuestion: Equatable {
+    var question: String
+    /// What the agent did, in a few sentences.
+    var recap: String?
+    /// The answers it suggests.
+    var options: [String]
+
+    /// Nil when the turn ends without a question.
+    init?(wrapUp input: [String: Any]) {
+        guard let ask = input["ask"] as? String, !ask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        question = ask.trimmingCharacters(in: .whitespacesAndNewlines)
+        recap = (input["recap"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        options = (input["actions"] as? [[String: Any]] ?? []).compactMap { action in
+            if let label = action["label"] as? String, !label.isEmpty { return label }
+            // The app's own buttons: "create_pr".
+            return (action["action"] as? String).map { $0.replacingOccurrences(of: "_", with: " ").capitalized }
+        }
+    }
+}
+
+/// What a session's transcript says about where it stands, for sessions found running: their
+/// events came before Perch did.
+struct TranscriptTail: Equatable {
+    var question: TurnQuestion?
+    var lastPrompt: String?
+
+    /// A message Claude Code sends by itself, in a tag: a background task's end, a monitor's event,
+    /// a reminder. Yours don't start with one.
+    static func isFromClaudeCode(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).range(of: #"^<[a-z][a-z0-9_-]*[ >]"#, options: .regularExpression) != nil
+    }
+
+    static let projects = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/projects")
+
+    /// Reads the end of the session's transcript, which can be very long.
+    static func read(sessionID: String, in projects: URL = projects, bytes: UInt64 = 400_000) -> TranscriptTail? {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? []
+        let files = folders.map { $0.appendingPathComponent("\(sessionID).jsonl") }
+        guard let file = files.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
+              let handle = try? FileHandle(forReadingFrom: file),
+              let size = try? handle.seekToEnd()
+        else { return nil }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: size > bytes ? size - bytes : 0)
+        guard let data = try? handle.readToEnd() else { return nil }
+        return TranscriptTail(lines: data)
+    }
+
+    init(lines data: Data) {
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            // The first line may be cut off; it isn't JSON then.
+            guard let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  entry["isSidechain"] as? Bool != true,
+                  let content = (entry["message"] as? [String: Any])?["content"]
+            else { continue }
+            let blocks = content as? [[String: Any]] ?? [["type": "text", "text": content]]
+
+            switch entry["type"] as? String {
+            case "assistant":
+                for block in blocks where block["type"] as? String == "tool_use" {
+                    guard let name = block["name"] as? String, AgentPlan.isWrapUp(name) else { continue }
+                    question = TurnQuestion(wrapUp: block["input"] as? [String: Any] ?? [:])
+                }
+            case "user":
+                guard let text = blocks.first(where: { $0["type"] as? String == "text" })?["text"] as? String else { continue }
+                // Any message moves the conversation on; only your own is a prompt to show.
+                question = nil
+                if entry["isMeta"] as? Bool != true, !Self.isFromClaudeCode(text) {
+                    lastPrompt = ToolDescription.firstLine(text, limit: 300)
+                }
+            default:
+                continue
+            }
+        }
+    }
+}

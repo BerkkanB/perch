@@ -12,6 +12,8 @@ struct AgentSession: Identifiable, Equatable {
         case waiting
         /// Finished its last turn.
         case done
+        /// Finished its turn, with subagents or shells still running. Only ever a `shownState`.
+        case background
     }
 
     /// `source:session_id`, e.g. `claude:1f3a…`.
@@ -30,15 +32,40 @@ struct AgentSession: Identifiable, Equatable {
     var turnStartedAt: Date?
     var terminal: TerminalInfo?
     var approval: PendingApproval?
+    /// Its task list for this turn, if it keeps one.
+    var plan: AgentPlan?
+    var background = BackgroundWork()
+    /// The main conversation's turn ended, though its subagents may still send events.
+    var isTurnOver = false
+    /// The agent's own process, to look for its background shells under.
+    var processID: Int32?
+    /// The session's name in Claude Code.
+    var title: String?
 
     var project: String {
         let name = (cwd as NSString).lastPathComponent
         return name.isEmpty ? agent.displayName : name
     }
 
+    /// The question its last turn ended with, until your next message.
+    var question: TurnQuestion?
+    /// The session in the Claude app, to open it there.
+    var appSessionID: String?
+
+    /// `state`, or once the turn is over, `.waiting` when it ended with a question and
+    /// `.background` when work goes on.
+    var shownState: State {
+        guard state == .done || state == .idle else { return state }
+        if question != nil { return .waiting }
+        return background.isEmpty ? state : .background
+    }
+
     /// What the collapsed notch shows for this session.
     var badgeGlance: AgentGlance {
-        switch state {
+        switch shownState {
+        case .background: AgentGlance(symbol: background.agents.isEmpty ? "terminal" : "person.2", text: background.counts ?? "working")
+        case .waiting where approval == nil && state != .waiting:
+            AgentGlance(symbol: "questionmark.bubble.fill", text: question?.question ?? "asks you")
         case .waiting where approval?.questions.isEmpty == false: AgentGlance(symbol: "questionmark.bubble.fill", text: "asks you")
         case .waiting: AgentGlance(symbol: "hand.raised.fill", text: "needs you")
         case .done: AgentGlance(symbol: "checkmark", text: "done")
@@ -49,14 +76,17 @@ struct AgentSession: Identifiable, Equatable {
 
     /// The line under the prompt: what it's doing, or its state.
     var statusText: String {
-        switch state {
+        switch shownState {
+        case .background: background.summary ?? "Working in the background"
+        case .waiting where state != .waiting: "Finished, with a question for you"
         case .waiting:
             if let questions = approval?.questions, !questions.isEmpty {
                 questions.count == 1 ? "Has a question for you" : "Has \(questions.count) questions for you"
             } else {
                 approval.map { "Needs approval · \($0.tool)" } ?? "Needs your approval"
             }
-        case .working: activity ?? "Working…"
+        case .working:
+            [activity ?? "Working…", background.counts].compactMap { $0 }.joined(separator: " · ")
         case .done: "Done"
         case .idle: "Waiting for your prompt"
         }
@@ -90,9 +120,12 @@ struct PendingApproval: Equatable {
     var summary: String?
     /// Claude's multiple-choice questions, when the tool is AskUserQuestion.
     var questions: [AgentQuestion]
+    /// The subagent asking; nil for the main conversation.
+    var agentID: String?
 
-    init(tool: String, input: [String: Any]) {
+    init(tool: String, input: [String: Any], agentID: String? = nil) {
         self.tool = tool
+        self.agentID = agentID
         questions = tool == "AskUserQuestion" ? AgentQuestion.questions(in: input) : []
         detail = questions.isEmpty ? ToolDescription.detail(tool: tool, input: input) : ""
         summary = (input["description"] as? String).flatMap { $0.isEmpty ? nil : ToolDescription.firstLine($0, limit: 120) }
@@ -240,7 +273,7 @@ enum ToolDescription {
         let file = (input["file_path"] as? String ?? input["notebook_path"] as? String).map { ($0 as NSString).lastPathComponent }
         switch tool {
         case "Bash":
-            return "Running \(firstLine(input["command"] as? String ?? "a command", limit: 44))"
+            return "Running \(firstLine(input["command"] as? String ?? "a command", limit: 200))"
         case "Edit", "MultiEdit":
             return "Editing \(file ?? "a file")"
         case "Write":
@@ -250,16 +283,16 @@ enum ToolDescription {
         case "NotebookEdit":
             return "Editing \(file ?? "a notebook")"
         case "Grep":
-            return "Searching for “\(firstLine(input["pattern"] as? String ?? "", limit: 30))”"
+            return "Searching for “\(firstLine(input["pattern"] as? String ?? "", limit: 200))”"
         case "Glob":
-            return "Finding \(firstLine(input["pattern"] as? String ?? "files", limit: 36))"
+            return "Finding \(firstLine(input["pattern"] as? String ?? "files", limit: 200))"
         case "WebFetch":
             let host = (input["url"] as? String).flatMap { URL(string: $0)?.host } ?? "a page"
             return "Fetching \(host)"
         case "WebSearch":
             return "Searching the web"
         case "Task", "Agent":
-            return "Running a subagent"
+            return "Starting a subagent"
         case "TodoWrite":
             return "Updating its plan"
         case "AskUserQuestion":
@@ -280,13 +313,13 @@ enum ToolDescription {
         let file = (input["file_path"] as? String ?? input["notebook_path"] as? String).map { ($0 as NSString).lastPathComponent }
         switch tool {
         case "Bash":
-            return AgentGlance(symbol: "terminal", text: firstLine(input["command"] as? String ?? "command", limit: 40))
+            return AgentGlance(symbol: "terminal", text: firstLine(input["command"] as? String ?? "command", limit: 200))
         case "Edit", "MultiEdit", "Write", "NotebookEdit":
             return AgentGlance(symbol: "pencil", text: file ?? "file")
         case "Read":
             return AgentGlance(symbol: "doc.text", text: file ?? "file")
         case "Grep", "Glob":
-            return AgentGlance(symbol: "magnifyingglass", text: firstLine(input["pattern"] as? String ?? "search", limit: 40))
+            return AgentGlance(symbol: "magnifyingglass", text: firstLine(input["pattern"] as? String ?? "search", limit: 200))
         case "WebFetch":
             return AgentGlance(symbol: "globe", text: (input["url"] as? String).flatMap { URL(string: $0)?.host } ?? "web")
         case "WebSearch":
