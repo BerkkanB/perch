@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import SwiftUI
 
 /// Owns the shared services and the modules; the UI layers read everything from here.
 @MainActor
@@ -20,6 +21,10 @@ final class AppModel {
 
     let stayAwake: StayAwakeModule
     let modules: [any PerchModule]
+
+    /// StandBy covers the screens. The notch and the menu panel stay away meanwhile: both sit above
+    /// its password prompt, where anyone could answer an agent.
+    var isStandByShown = false
 
     // Hooks the AppDelegate fills in, so views can reach windows they don't own.
     @ObservationIgnored var openSettings: () -> Void = {}
@@ -60,6 +65,11 @@ final class AppModel {
         if !CommandLine.arguments.contains("--snapshot") {
             agents.start()
             traffic.start()
+            observeChanges { [weak self] in
+                guard let self else { return }
+                let areWorking = agents.isGettingWorkDone
+                DispatchQueue.main.async { self.stayAwake.agentsChanged(areWorking: areWorking) }
+            }
         }
     }
 
@@ -70,6 +80,29 @@ final class AppModel {
         for module in modules {
             Task { await module.refresh() }
         }
+    }
+
+    // MARK: Agent sessions
+
+    /// A click on a session: one that waits for you opens in its app, where you answer; any other
+    /// lists its agents and steps.
+    func sessionClicked(_ session: AgentSession) {
+        if session.shownState == .waiting {
+            openInApp(session)
+        } else {
+            withAnimation(Motion.hover) { agents.toggleDetails(of: session.id) }
+        }
+    }
+
+    /// Opens a session in the app it runs in. A request held in the notch goes to the app's own
+    /// prompt.
+    func openInApp(_ session: AgentSession) {
+        if session.approval != nil {
+            agents.answerInApp(session.id)
+        } else {
+            agents.jump(to: session.id)
+        }
+        closeTransientUI()
     }
 
     // MARK: Shortcuts

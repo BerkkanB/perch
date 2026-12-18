@@ -31,6 +31,23 @@ final class StayAwakeModule: PerchModule {
         [PMSet.command(disableSleep: false), PMSet.command(disableSleep: true)]
     }
 
+    var followsAgents: Bool? { context.prefs.stayAwakeWithAgents }
+    /// Saved, so after a relaunch Perch still knows to turn it off again.
+    private(set) var isOnForAgents: Bool {
+        didSet { context.defaults.set(isOnForAgents, forKey: Self.forAgentsKey) }
+    }
+    private static let forAgentsKey = "stay-awake.for-agents"
+    /// How long agents have to be done before the Mac may sleep: you may answer, or one may pick
+    /// up again by itself.
+    private var agentsGrace: TimeInterval { TimeInterval(context.prefs.awakeGraceMinutes * 60) }
+    @ObservationIgnored private var agentsAreWorking = false
+    /// Starts at launch, so a relaunch gives running agents time to show up first.
+    @ObservationIgnored private var agentsFinishedAt: Date? = .now
+    /// When switching for agents last didn't work, or you cancelled its password prompt.
+    @ObservationIgnored private var lastFollowFailure: Date?
+    /// You (or a guard) turned it off while agents work; it stays off until they finish.
+    @ObservationIgnored private var isOverruled = false
+
     @ObservationIgnored let autoOff: AutoOffTimer
     @ObservationIgnored private let context: ModuleContext
     @ObservationIgnored private var hasLoadedState = false
@@ -42,6 +59,7 @@ final class StayAwakeModule: PerchModule {
 
     init(context: ModuleContext) {
         self.context = context
+        isOnForAgents = context.defaults.bool(forKey: Self.forAgentsKey)
         autoOff = AutoOffTimer(storageKey: "timer.stay-awake", defaults: context.defaults)
         autoOff.onExpire = { [weak self] in
             await self?.endStayAwake(reason: "Timer ended")
@@ -63,6 +81,8 @@ final class StayAwakeModule: PerchModule {
 
     func refresh() async {
         guard !isBusy, let disabled = await PMSet.readSleepDisabled(), !isBusy else { return }
+        // Turned off outside Perch, in the Terminal say: that overrules the agents as well.
+        if hasLoadedState, isOn, !disabled { isOverruled = agentsAreWorking }
         isOn = disabled
 
         if !hasLoadedState {
@@ -72,12 +92,79 @@ final class StayAwakeModule: PerchModule {
         } else if !isOn {
             autoOff.cancel()
         }
+        if !isOn, isOnForAgents { isOnForAgents = false }
         checkGuards()
+        await followAgents()
         // Opening the lid of a Mac that didn't sleep sends no wake notification.
         showMissedMessage()
     }
 
+    // MARK: While agents work
+
+    func agentsChanged(areWorking: Bool) {
+        guard areWorking != agentsAreWorking else { return }
+        agentsAreWorking = areWorking
+        agentsFinishedAt = areWorking ? nil : .now
+        if !areWorking { isOverruled = false }
+        Task { await followAgents() }
+    }
+
+    func setFollowsAgents(_ on: Bool) async {
+        if on {
+            // It has to switch without you there, so without a password.
+            context.access.refresh()
+            if !context.access.isCurrent {
+                do {
+                    try context.access.installRule()
+                } catch PrivilegeError.cancelled {
+                    return
+                } catch {
+                    notice = ModuleNotice(kind: .error, message: error.localizedDescription)
+                    return
+                }
+            }
+            isOverruled = false
+            lastFollowFailure = nil
+            context.prefs.stayAwakeWithAgents = true
+            await followAgents()
+        } else {
+            context.prefs.stayAwakeWithAgents = false
+            if isOn, isOnForAgents { await setOn(false, source: .ui) }
+        }
+    }
+
+    func takeOverFromAgents() {
+        if isOnForAgents { isOnForAgents = false }
+    }
+
+    /// Turns on once agents work and off a while after they're done. Called when that changes
+    /// and with every `refresh`, so a switch that couldn't happen at once still does.
+    private func followAgents() async {
+        guard hasLoadedState, !isBusy else { return }
+        if context.prefs.stayAwakeWithAgents, !context.access.isCurrent {
+            // Without the permission it would need your password every time.
+            context.prefs.stayAwakeWithAgents = false
+            notice = ModuleNotice(kind: .warning, message: "No longer stays awake for agents: the password-free permission is gone.")
+        }
+        // Not at every poll when it doesn't work.
+        if let last = lastFollowFailure, Date.now.timeIntervalSince(last) < 5 * 60 { return }
+
+        if agentsAreWorking {
+            guard context.prefs.stayAwakeWithAgents, !isOn, !isOverruled, guardViolation() == nil else { return }
+            await setOn(true, source: .automation(reason: "Agents working"), interactive: false)
+            isOnForAgents = isOn
+            lastFollowFailure = isOn ? nil : .now
+        } else if isOn, isOnForAgents, Date.now.timeIntervalSince(agentsFinishedAt ?? .distantPast) >= agentsGrace {
+            await endStayAwake(reason: "Agents finished")
+            lastFollowFailure = isOn ? .now : nil
+        }
+    }
+
     func setOn(_ on: Bool, source: ToggleSource) async {
+        await setOn(on, source: source, interactive: true)
+    }
+
+    private func setOn(_ on: Bool, source: ToggleSource, interactive: Bool) async {
         guard !isBusy else { return }
 
         if on, let reason = guardViolation() {
@@ -93,13 +180,17 @@ final class StayAwakeModule: PerchModule {
         do {
             try await context.access.run(
                 PMSet.command(disableSleep: on),
-                interactive: true,
+                interactive: interactive,
                 reason: on
                     ? "Perch wants to keep your Mac awake, even with the lid closed."
                     : "Perch wants to let your Mac sleep again."
             )
             isOn = on
-            if !on { autoOff.cancel() }
+            if !on {
+                autoOff.cancel()
+                isOnForAgents = false
+                isOverruled = agentsAreWorking
+            }
 
             if case .automation(let reason) = source {
                 notice = ModuleNotice(kind: .info, message: "\(on ? "Turned on" : "Sleep turned back on") · \(reason)")
@@ -120,7 +211,7 @@ final class StayAwakeModule: PerchModule {
 
     func prepareForQuit() async {
         // A running timer can't fire once Perch is gone, so honour it now.
-        guard isOn, context.prefs.restoreSleepOnQuit || autoOff.isRunning else { return }
+        guard isOn, context.prefs.restoreSleepOnQuit || autoOff.isRunning || isOnForAgents else { return }
         await setOn(false, source: .automation(reason: "Perch quit"))
     }
 

@@ -22,8 +22,8 @@ enum PrivilegeError: LocalizedError, Equatable {
 ///
 /// After a one-time approval Perch writes `/etc/sudoers.d/perch`, which lets the current user run
 /// only the exact commands the modules declare (for example `/usr/bin/pmset -a disablesleep 1`)
-/// with `sudo -n`, without a password. Until then every privileged call falls back to the
-/// standard macOS admin prompt.
+/// with `sudo -n`, without a password. The approval comes with the first switch, which shows the
+/// standard macOS admin prompt anyway, or from Settings.
 @MainActor
 @Observable
 final class PrivilegedAccess {
@@ -79,7 +79,21 @@ final class PrivilegedAccess {
             refresh()
         }
         guard interactive else { throw PrivilegeError.needsSetup }
-        try runWithAdminPrompt(command.map(Self.shellQuote).joined(separator: " "), prompt: reason)
+
+        // You type the password anyway, so this once also gives the permission, and it isn't
+        // asked for again. Not after removing the permission: then every time is what you chose.
+        guard !prefs.asksPasswordEveryTime, commands.contains(command),
+              let rule = try? Self.ruleText(user: NSUserName(), commands: commands)
+        else {
+            try runWithAdminPrompt(Self.shellCommand(command), prompt: reason)
+            return
+        }
+        try runWithAdminPrompt(
+            Self.setupScript(ruleText: rule, command: command),
+            prompt: reason + " This also lets it switch this one setting without your password from now on. You can undo that in Settings → Permissions."
+        )
+        if FileManager.default.fileExists(atPath: Self.rulePath) { prefs.installedRuleDigest = Self.digest(rule) }
+        refresh()
     }
 
     // MARK: Installing the rule
@@ -91,6 +105,7 @@ final class PrivilegedAccess {
             prompt: "Perch wants to switch sleep settings without asking for your password every time."
         )
         prefs.installedRuleDigest = Self.digest(text)
+        prefs.asksPasswordEveryTime = false
         refresh()
     }
 
@@ -100,6 +115,7 @@ final class PrivilegedAccess {
             prompt: "Perch wants to remove its password-free permission."
         )
         prefs.installedRuleDigest = nil
+        prefs.asksPasswordEveryTime = true
         refresh()
     }
 
@@ -131,6 +147,16 @@ final class PrivilegedAccess {
             "/bin/mv -f \(temp) \(rulePath)",
         ]
         return steps.joined(separator: " && ") + " || { /bin/rm -f \(temp); exit 1; }"
+    }
+
+    /// Installs the rule, then runs `command`, which decides whether it all succeeded: without
+    /// the rule, the switch still works this time.
+    nonisolated static func setupScript(ruleText: String, command: [String]) -> String {
+        "( \(installScript(ruleText: ruleText)) ); \(shellCommand(command))"
+    }
+
+    nonisolated static func shellCommand(_ command: [String]) -> String {
+        command.map(shellQuote).joined(separator: " ")
     }
 
     nonisolated static func escapeSudoersArgument(_ argument: String) -> String {

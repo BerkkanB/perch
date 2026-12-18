@@ -245,6 +245,11 @@ struct PrimaryControlRow: View {
                                 .foregroundStyle(Ink.secondary)
                                 .monospacedDigit()
                                 .transition(.opacity)
+                        } else if module.isOn, module.isOnForAgents {
+                            Text("while agents work")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Ink.secondary)
+                                .transition(.opacity)
                         }
                     }
                     .fixedSize()
@@ -259,7 +264,15 @@ struct PrimaryControlRow: View {
             .accessibilityLabel(module.title)
             .accessibilityValue(module.isOn ? "On" : "Off")
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
+
+            if let follows = module.followsAgents, !counting {
+                FollowAgentsButton(isOn: follows, tint: module.tint) {
+                    Task { await module.setFollowsAgents(!follows) }
+                }
+                .disabled(module.isBusy)
+                .transition(.opacity)
+            }
 
             if let timer = module.timer {
                 ZStack(alignment: .trailing) {
@@ -304,6 +317,37 @@ struct PrimaryControlRow: View {
                 isEditing = false
             }
         }
+    }
+}
+
+/// An owl to have the switch on for just as long as agents work: typing away when that's chosen,
+/// asleep when not.
+private struct FollowAgentsButton: View {
+    @Environment(AppModel.self) private var app
+    let isOn: Bool
+    let tint: Color
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            CharacterView(isOn ? .worker : .manager(.idle))
+                .opacity(isOn || isHovered ? 1 : 0.6)
+                .frame(width: 34, height: 30)
+                .background(Capsule().fill(isOn ? tint.opacity(0.28) : Color.white.opacity(isHovered ? 0.12 : 0.08)))
+                .overlay(Capsule().strokeBorder(isOn ? tint.opacity(0.6) : .clear, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(Motion.hover, value: isHovered)
+        .animation(Motion.selection, value: isOn)
+        .help(isOn
+            ? "Stays awake by itself while agents work. Right now: \(app.agents.namesAtWork ?? "none"). Choose what counts in Settings → Stay Awake."
+            : "Stay awake by itself while agents work, and sleep when they're done")
+        .accessibilityLabel("Stay awake while agents work")
+        .accessibilityValue(isOn ? "On" : "Off")
     }
 }
 
@@ -513,7 +557,13 @@ struct SystemReadings: View {
                     tint: Palette.good,
                     isAlert: false,
                     help: "\(ByteFormat.data(usage.received)) downloaded and \(ByteFormat.data(usage.sent)) uploaded since midnight, over Wi-Fi, Ethernet and tethering. Click to see which apps used it.",
-                    action: { withAnimation(Motion.hover) { app.traffic.showsApps.toggle() } }
+                    action: {
+                        withAnimation(Motion.hover) {
+                            // A session's details have the same place; Network takes it over.
+                            app.traffic.showsApps = app.agents.selectedSession != nil || !app.traffic.showsApps
+                            app.agents.selectedSessionID = nil
+                        }
+                    }
                 )
             }
         }

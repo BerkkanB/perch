@@ -50,6 +50,13 @@ protocol PerchModule: AnyObject {
     /// Root commands this tool runs. They are added to Perch's password-free sudoers rule.
     var privilegedCommands: [[String]] { get }
     var defaultShortcut: KeyCombo? { get }
+    /// Whether it turns on by itself while coding agents work; nil if it can't.
+    var followsAgents: Bool? { get }
+    /// It's on because agents work, rather than because you turned it on.
+    var isOnForAgents: Bool { get }
+    func setFollowsAgents(_ on: Bool) async
+    /// You pick how long it stays on, so it's no longer up to the agents.
+    func takeOverFromAgents()
 
     /// Starts any monitoring. Called once at launch.
     func start()
@@ -65,6 +72,10 @@ extension PerchModule {
     var privilegedCommands: [[String]] { [] }
     var defaultShortcut: KeyCombo? { nil }
     var notice: ModuleNotice? { nil }
+    var followsAgents: Bool? { nil }
+    var isOnForAgents: Bool { false }
+    func setFollowsAgents(_ on: Bool) async {}
+    func takeOverFromAgents() {}
 
     func start() {}
     func refresh() async {}
@@ -76,6 +87,7 @@ extension PerchModule {
 
     /// Turns the tool on for `duration`, or until turned off when `duration` is nil.
     func activate(for duration: TimeInterval?, source: ToggleSource) async {
+        takeOverFromAgents()
         // Set the timer first so the HUD shown by `setOn` already knows the duration.
         if let duration {
             timer?.start(duration: duration)

@@ -30,7 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusItem?.closePanel()
             settings?.show(tab: tab)
         }
-        model.toggleMenu = { [weak statusItem] in statusItem?.togglePanel() }
+        model.toggleMenu = { [weak statusItem, weak model] in
+            if model?.isStandByShown != true { statusItem?.togglePanel() }
+        }
         model.openStandBy = { [weak standby, weak notch, weak statusItem] in
             notch?.collapse()
             statusItem?.closePanel()

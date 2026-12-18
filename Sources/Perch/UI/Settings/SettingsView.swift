@@ -113,6 +113,26 @@ struct GeneralSettings: View {
 
 // MARK: Agents
 
+/// The system's alert sounds, or none. Picking one plays it.
+private struct SoundPicker: View {
+    let title: String
+    @Binding var sound: String
+
+    private static let names = [
+        "Basso", "Blow", "Bottle", "Frog", "Funk", "Glass", "Hero", "Morse", "Ping", "Pop", "Purr", "Sosumi", "Submarine", "Tink",
+    ]
+
+    var body: some View {
+        Picker(title, selection: $sound) {
+            Text("None").tag("")
+            ForEach(Self.names, id: \.self) { Text($0).tag($0) }
+        }
+        .onChange(of: sound) { _, name in
+            if !name.isEmpty { NSSound(named: name)?.play() }
+        }
+    }
+}
+
 struct AgentSettings: View {
     @Environment(AppModel.self) private var app
 
@@ -157,6 +177,15 @@ struct AgentSettings: View {
                 }
                 .disabled(!prefs.agentApprovalsInNotch)
                 Toggle("Show a message when an agent finishes", isOn: $prefs.agentShowsFinished)
+            }
+
+            Section {
+                SoundPicker(title: "When an agent needs you", sound: $prefs.agentAskSound)
+                SoundPicker(title: "When an agent finishes", sound: $prefs.agentDoneSound)
+            } header: {
+                Text("Sounds")
+            } footer: {
+                Text("Finishing is silent while the agent's app is in front.")
             }
         }
         .onAppear { claude.refresh() }
@@ -237,6 +266,39 @@ struct StayAwakeSettings: View {
         @Bindable var prefs = app.prefs
 
         SettingsPage(tab: .stayAwake) {
+            Section {
+                Toggle(isOn: Binding(
+                    get: { prefs.stayAwakeWithAgents },
+                    set: { on in Task { await app.stayAwake.setFollowsAgents(on) } }
+                )) {
+                    Text("Stay awake while agents work")
+                    Text("Turns on by itself when any session works, and off once all are done.")
+                }
+                Group {
+                    Toggle(isOn: $prefs.awakeForScripts) {
+                        Text("Also for background scripts")
+                        Text("Those that come to an end: exports, builds, tests.")
+                    }
+                    Toggle(isOn: $prefs.awakeForServers) {
+                        Text("Also for servers and monitors")
+                        Text("They run until you stop them, so the Mac stays awake that long.")
+                    }
+                    Toggle(isOn: $prefs.awakeForWaiting) {
+                        Text("Also while an agent waits for you")
+                        Text("To answer later, from another device for example.")
+                    }
+                    Picker("Sleep again after", selection: $prefs.awakeGraceMinutes) {
+                        ForEach([1, 5, 10, 30], id: \.self) { Text($0 == 1 ? "1 minute" : "\($0) minutes").tag($0) }
+                    }
+                    LabeledContent("Right now") {
+                        Text(app.agents.namesAtWork ?? "Nothing to stay awake for")
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                .disabled(!prefs.stayAwakeWithAgents)
+            } header: {
+                Text("Agents")
+            }
             Section {
                 Toggle(isOn: $prefs.batteryGuardEnabled) {
                     Text("When the battery is low")
