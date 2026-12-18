@@ -61,6 +61,51 @@ private struct Snapshotter {
 
     private typealias CaptureFunction = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
 
+    /// characters.html: every character playing enlarged and at its real size, then frame by
+    /// frame, from the same pictures and timings the app uses.
+    private func captureCharacters() {
+        let sections = AgentCharacter.all.map { character -> String in
+            let frames = character.frames.compactMap { frame -> String? in
+                guard let image = character.image(of: frame),
+                      let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return nil }
+                let milliseconds = Int((frame.duration * 1000).rounded())
+                return "<figure><img src=\"data:image/png;base64,\(png.base64EncodedString())\" data-ms=\"\(milliseconds)\"><figcaption>\(milliseconds) ms</figcaption></figure>"
+            }
+            return """
+            <section><h2>\(String(describing: character).replacingOccurrences(of: "Perch.AgentSession.State.", with: ""))</h2>
+            <div class="row"><img class="play big"><img class="play real"><div class="frames">\(frames.joined())</div></div></section>
+            """
+        }
+        let page = """
+        <!doctype html><meta charset="utf-8"><title>Perch characters</title>
+        <style>
+        body { background: #000; color: #999; font: 13px -apple-system, sans-serif; margin: 24px }
+        h2 { color: #fff; font-size: 15px; margin: 18px 0 8px }
+        img { image-rendering: pixelated }
+        .row { display: flex; align-items: center; gap: 24px }
+        .big { width: 192px; height: 168px; background: #111; flex: none }
+        .real { width: 24px; height: 21px; flex: none }
+        .frames { display: flex; flex-wrap: wrap; gap: 8px }
+        .frames img { width: 96px; height: 84px; background: #111 }
+        figure { margin: 0; text-align: center }
+        </style>
+        \(sections.joined(separator: "\n"))
+        <script>
+        for (const section of document.querySelectorAll("section")) {
+          const frames = [...section.querySelectorAll("figure img")], players = section.querySelectorAll(".play")
+          let index = -1
+          const next = () => {
+            index = (index + 1) % frames.length
+            for (const player of players) player.src = frames[index].src
+            setTimeout(next, +frames[index].dataset.ms)
+          }
+          next()
+        }
+        </script>
+        """
+        try? page.write(to: URL(fileURLWithPath: directory).appendingPathComponent("characters.html"), atomically: true, encoding: .utf8)
+    }
+
     func run(model: AppModel, notch: NotchController, statusItem: StatusItemController, settings: SettingsWindowController, standby: StandByController) async {
         try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
         await wait(1200)
@@ -178,6 +223,8 @@ private struct Snapshotter {
         notch.model.forcedPhase = nil
         model.hud.dismiss()
 
+        captureCharacters()
+
         // Coding agent sessions, from simulated hook events.
         let ghostty = ["__CFBundleIdentifier": "com.mitchellh.ghostty"]
         let terminal = ["__CFBundleIdentifier": "com.apple.Terminal"]
@@ -202,7 +249,98 @@ private struct Snapshotter {
             capture(notch.canvasWindow, as: "glance-thinking-\(index)", background: .menuBar)
         }
         agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Write", "tool_input": ["file_path": "/code/auth-service/middleware.ts"]])
+        // More sessions than fit, folded and all.
         notch.model.forcedPhase = .expanded
+        for index in 0..<5 { agents.simulate(["hook_event_name": "Stop", "session_id": "m\(index)", "cwd": "/code/project-\(index)"]) }
+        model.hud.dismiss()
+        for showsAll in [false, true] {
+            agents.showsAllSessions = showsAll
+            await wait(900)
+            capture(notch.canvasWindow, as: "notch-sessions-\(showsAll ? "all" : "folded")", background: .menuBar)
+        }
+        agents.showsAllSessions = false
+        for index in 0..<5 { agents.dismiss("claude:m\(index)") }
+
+        // A turn that ended with a question.
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "c", "tool_name": "mcp__ccd_turn__wrap_up", "tool_input": [
+            "recap": "The flaky test waited on a fixed sleep; it now waits for the server to be ready. All tests pass. Nothing is committed.",
+            "ask": "Commit and push the fix?",
+            "actions": [["label": "Yes, push"], ["label": "Not now"]],
+        ]])
+        agents.simulate(["hook_event_name": "Stop", "session_id": "c"])
+        notch.model.forcedPhase = .badge
+        await wait(900)
+        capture(notch.canvasWindow, as: "glance-turn-question", background: .menuBar)
+        notch.model.forcedPhase = .expanded
+        await wait(900)
+        capture(notch.canvasWindow, as: "notch-turn-question", background: .menuBar)
+        agents.dismissQuestion(of: "claude:c")
+
+        // With other busy agents, "+N" has room of its own.
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "c", "tool_name": "Read", "tool_input": ["file_path": "/code/queries/a.sql"]])
+        for id in ["a", "b", "c"] {
+            agents.simulate(["hook_event_name": "PreToolUse", "session_id": id, "tool_name": "mcp__ccd_turn__update_plan", "tool_input": [
+                "intro": "I'll find the failing test first, then fix the middleware and run the whole suite.",
+                "items": [["content": "Fix the token check", "status": "in_progress"], ["content": "Run the whole suite", "status": "pending"]],
+            ]])
+        }
+        notch.model.forcedPhase = .badge
+        await wait(1200)
+        capture(notch.canvasWindow, as: "glance-plan-others", background: .menuBar)
+        agents.simulate(["hook_event_name": "Stop", "session_id": "c"])
+
+        // Only one busy agent, so its turn doesn't end: its plan scrolls, then its subagents run on.
+        agents.simulate(["hook_event_name": "Stop", "session_id": "b"])
+        for (name, intro) in [("long", "I'll find the failing test first, then fix the middleware and run the whole suite."), ("short", "Fixing the middleware.")] {
+            agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__update_plan", "tool_input": [
+                "intro": intro,
+                "items": [
+                    ["content": "Find the failing test", "status": "completed"],
+                    ["content": "Fix the token check", "status": "in_progress"],
+                    ["content": "Run the whole suite", "status": "pending"],
+                ],
+            ]])
+            notch.model.forcedPhase = .badge
+            for index in 0..<4 {
+                await wait(1200)
+                capture(notch.canvasWindow, as: "glance-plan-\(name)-\(index)", background: .menuBar)
+            }
+        }
+        // The next step takes the place of the one before.
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__update_plan", "tool_input": ["advance": true]])
+        for index in 0..<6 {
+            await wait(40)
+            capture(notch.canvasWindow, as: "text-change-\(index)", background: .menuBar)
+        }
+        agents.simulate(["hook_event_name": "SubagentStart", "session_id": "a", "agent_id": "x", "agent_type": "Explore"])
+        agents.simulate(["hook_event_name": "SubagentStart", "session_id": "a", "agent_id": "y", "agent_type": "Plan"])
+        agents.simulate(["hook_event_name": "Stop", "session_id": "a"])
+        model.hud.dismiss()
+        await wait(900)
+        capture(notch.canvasWindow, as: "glance-background", background: .menuBar)
+        notch.model.forcedPhase = .expanded
+        await wait(900)
+        capture(notch.canvasWindow, as: "notch-background", background: .menuBar)
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "agent_id": "x", "agent_type": "Explore", "tool_name": "Read", "tool_input": ["file_path": "/code/auth-service/token.ts"]])
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__update_plan", "tool_input": ["items": [
+            ["content": "Find the failing test", "status": "completed"],
+            ["content": "Fix the token check", "status": "in_progress"],
+            ["content": "Run the whole suite", "status": "pending"],
+        ]]])
+        agents.selectedSessionID = "claude:a"
+        agents.simulate(
+            title: "Fix the login bug",
+            shells: [.init(task: "Dev server", pid: 1, startedAt: .now.addingTimeInterval(-7400), ports: [3000], memory: 240_000_000)],
+            in: "claude:a",
+            leftovers: [.init(task: "next dev --turbo", pid: 2, startedAt: .now.addingTimeInterval(-90_000), ports: [3001], memory: 1_900_000_000)]
+        )
+        await wait(900)
+        capture(notch.canvasWindow, as: "notch-details", background: .menuBar)
+        agents.selectedSessionID = nil
+        agents.simulate(shells: [], in: "claude:a")
+        for id in ["x", "y"] { agents.simulate(["hook_event_name": "SubagentStop", "session_id": "a", "agent_id": id]) }
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Write", "tool_input": ["file_path": "/code/auth-service/middleware.ts"]])
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "b", "tool_name": "Bash", "tool_input": ["command": "npm run dev"]])
         await wait(900)
         capture(notch.canvasWindow, as: "notch-agents", background: .menuBar)
 
@@ -271,6 +409,21 @@ private struct Snapshotter {
         }
         await wait(800)
         capture(standby.contentWindow, as: "standby", background: nil)
+        agents.dismiss("claude:b")
+        for (id, type, task) in [("x", "Explore", "Find where tokens expire"), ("y", "Plan", "Plan the migration")] {
+            agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Agent", "tool_input": ["description": task, "subagent_type": type]])
+            agents.simulate(["hook_event_name": "SubagentStart", "session_id": "a", "agent_id": id, "agent_type": type])
+        }
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__update_plan", "tool_input": [
+            "intro": "I'll find where tokens expire, plan the migration, then fix the check and run every test.",
+            "items": [
+                ["content": "Find the failing test", "status": "completed"],
+                ["content": "Fix the token check", "status": "in_progress"],
+                ["content": "Run the whole suite", "status": "pending"],
+            ],
+        ]])
+        await wait(900)
+        capture(standby.contentWindow, as: "standby-agents", background: nil)
         let standbyWindow = standby.contentWindow
         standby.hide()
         for index in 0..<4 {

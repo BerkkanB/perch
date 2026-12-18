@@ -35,8 +35,8 @@ Other targets: `make run` (build and run from `./build`), `make test`, `make ico
 
 ### One-time setup
 
-On first launch, Perch shows **Skip the password prompt → Allow…**. After you approve the macOS
-admin prompt, Perch writes `/etc/sudoers.d/perch`, which allows only these two exact commands for
+The first time you use Stay Awake, macOS asks for your password, and that once is enough: Perch
+then writes `/etc/sudoers.d/perch`, which allows only these two exact commands for
 your user, with no password:
 
 ```
@@ -45,8 +45,8 @@ your user, with no password:
 ```
 
 The file is checked with `visudo` before it is moved into place. You can view or remove it in
-**Settings → Permissions**. If you skip this, Perch still works; macOS asks for your password
-on every change.
+**Settings → Permissions**. Once you remove it, macOS asks for your password on every change,
+until you allow it there again.
 
 ## Using it
 
@@ -57,6 +57,9 @@ on every change.
 | **Shortcut** | `⌃⌥⌘S` toggles Stay Awake from any app. Change it, or add one for any switch, in Settings. |
 
 The duration track (`∞ 15m 30m 1h 2h 4h`) turns Stay Awake on for that long; ∞ means until you turn it off.
+The owl beside it turns Stay Awake on by itself while agents work, and off a minute after they
+finish. Scripts that will end count as work; servers, monitors and agents waiting for you don't,
+unless you choose otherwise in Settings → Stay Awake.
 While a timer runs, the track gives way to a countdown: the time left in large digits, **+15m**,
 and a stop button whose ring shows the time left. Click the time to pick another.
 
@@ -83,17 +86,38 @@ Changes made in the Terminal (`sudo pmset -a disablesleep …`) show up in Perch
 Perch can follow your Claude Code sessions in the notch, like the Dynamic Island:
 
 - **Sessions**: the most important one written out (project, your last prompt, what it's doing
-  now in blue), the others one line each with a dot: orange needs you, green done. While a
-  session thinks or works, its dot becomes a small 3×3 grid with a band of light stepping
-  through it, beside the camera too. Click one to bring its terminal forward.
-- **Approvals**: when Claude Code asks for permission, the notch opens with the whole command
-  (long ones scroll) and **Allow** / **Deny**. "Answer in Claude" (or Ghostty, VS Code, … whichever
+  now in blue), the others one line each. Click one to list its agents (what each was asked and is
+  doing now), background shells and steps under the readings. One that waits for you opens in its app
+  instead, and the arrow on each opens any of them there. Beside the camera, a click right of it
+  opens the session shown in its app, without the notch opening; elsewhere it opens the notch.
+- **Owls**: each session is a little pixel owl, a manager in glasses and a tie. It paces with a
+  clipboard while working (blue), waves when it needs you (orange), flutters when done (green), dozes off
+  when idle (gray), and drinks coffee while only its subagents work (cyan). Each subagent is a
+  worker typing on a laptop; background shells are a small terminal on legs.
+- **Background work**: when the turn is over but subagents or background shells (dev servers,
+  monitors) still run, the card says "In the background: 2 agents, 1 script", and its details name
+  each script with its port, memory and how long it has run, and a button that stops it with
+  everything it started. Scripts that go on after their agent is gone show as "Left running". Sessions already running when Perch starts show too. The "Done" message
+  waits for the agents. Beside the camera, workers and terminals show while no session is busy.
+- **Plan**: when the agent keeps a task list, the notch widens to show what it's about to do on
+  the left, and the current step and the next ones on the right. Long text scrolls, to the left
+  in English, to the right in Persian or Arabic.
+- **Approvals**: when Claude Code asks for permission, the notch opens with just that session: the
+  whole command (long ones scroll) and **Allow** / **Deny**, or type what Claude should do instead.
+  Settings → Agents can leave this to the agent's app while that's in front. "Answer in Claude" (or Ghostty, VS Code, … whichever
   app the session runs in, with its icon) brings that app forward and leaves the choice to Claude
   Code's own prompt, as does ignoring it. When Perch can't tell the app, it reads "I'll answer".
+  **Later** closes the notch; the request waits in the list.
+- **Names**: sessions go by their names in Claude Code, or by their project until they have one.
+- **Sounds**: one when an agent needs you, another when it finishes (silent while its app is in
+  front). Pick them, or none, in Settings → Agents.
 - **Questions**: when Claude asks you something (its multiple-choice questions), the notch shows
   each question with its options, as radio buttons or checkboxes when you can pick several, and
-  **Submit** sends your picks back. To type an answer of your own, use "Answer in Claude" (or the
-  app the session runs in).
+  **Submit** sends your picks back. You can also type an answer of your own.
+- **Questions at the end of a turn**: in the Claude app a turn can end with a question and a button
+  or two. Such a session turns orange and comes first, with the question beside the camera, until
+  you answer or dismiss it. "Answer in Claude" opens that very session; the notch can't send the
+  answer, since nothing waits for it.
 - **Usage**: the top line shows Claude's 5-hour and weekly limits: `5h 11% 4h1m | 7d 2% 6h1m`.
 - A message beside the camera for 3.5 s when a session finishes: "✓ my-project ··· Done 4m",
   with how long the turn took. The tick pops in and draws itself, the name and "Done" slide out
@@ -117,7 +141,8 @@ the helper exits at once and Claude Code behaves as if Perch weren't there.
 ## StandBy
 
 A full-screen status screen, like StandBy on iPhone: a large clock and the date, the
-`5h / 7d / battery` line, and your coding agents. Open it from the right-click menu, the menu bar
+`5h / 7d / battery` line, and your coding agents: the owls large, with the plan, subagents and
+steps of the one that's busy. Open it from the right-click menu, the menu bar
 panel, a shortcut (Settings → Shortcuts), or after the Mac is idle for a while (Settings →
 StandBy). While it shows, the display stays on, so the screen saver and macOS's auto-lock don't
 start.
@@ -131,7 +156,8 @@ a soft blur (slower when it opens on its own, like the display dimming). Closing
 you as the desktop comes back. When macOS locks or the Mac sleeps it closes at once, and with
 Reduce Motion on it only cross-fades.
 
-Closing it asks for Touch ID or your password by default, and until then app switching is
+Closing it takes a touch of the Touch ID sensor by default, with nothing to click first; click or
+press a key to use your password instead. Until then app switching is
 blocked and agent approvals can't be answered from it. It's a privacy screen, not a replacement
 for the macOS lock: keep "Require password … Immediately" on in System Settings → Lock Screen.
 

@@ -152,7 +152,13 @@ event plus terminal details (`__CFBundleIdentifier`, `TERM_PROGRAM`, tty, tmux p
 `~/.perch/agent.sock` (0600, in a 0700 folder).
 
 - Events: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse(Failure), PermissionRequest,
-  Notification, Stop, StopFailure, SessionEnd → one card per session.
+  Notification, Stop, StopFailure, SubagentStart, SubagentStop, SessionEnd → one card per session.
+  A connection made by an older Perch gets the events it lacks at launch.
+- Background work: subagents are tracked by `agent_id`; their own tool events don't restart a
+  turn that's over. Stop's `background_tasks` replaces the list. Background shells are counted
+  in the process table (`shell-snapshots/snapshot-…` shells under the agent's process, which the
+  helper reports), 1 s after a turn ends and every 20 s while any remain.
+- Plan: read from calls to the Claude app's `update_plan` / `wrap_up` and to `TodoWrite`.
 - Approvals: the helper holds the `PermissionRequest` open (hook timeout 600 s) until Allow or
   Deny in the notch, then prints Claude Code's decision JSON. "Answer in <app>", a later event
   for the session, Perch quitting, or the timeout all return no decision, so Claude Code's own
@@ -164,7 +170,10 @@ event plus terminal details (`__CFBundleIdentifier`, `TERM_PROGRAM`, tty, tmux p
   (question text → chosen labels, joined with ", "), as in the hooks reference. Skip denies.
 - The card's height is measured from its text at the list's width (notch, menu and StandBy each
   pass theirs), so the notch opens to fit; commands over 220 pt and questions over 360 pt scroll.
-- Working indicator: a 3×3 dot grid after assistant-ui's GenerationLoader (dot i lit when
+- Characters (`AgentCharacter`): 16×14 pixel drawings composed from small parts in code, a few
+  frames per state, flipped through by one discrete Core Animation keyframe track. No Lottie
+  dependency: it would add a library to play what are a handful of tiny bitmaps.
+- The step in progress, in a session's details: a 3×3 dot grid after assistant-ui's GenerationLoader (dot i lit when
   (2i + step) mod 9 < 3, a new step every 0.36 s with a 0.3 s fade). Each dot is one repeating
   Core Animation keyframe track, phased off the media clock so every grid steps together and
   the app stays idle while agents work.

@@ -57,6 +57,21 @@ final class SudoersRuleTests: XCTestCase {
         XCTAssertTrue(script.contains("'line one' 'line two'"))
     }
 
+    func testTheFirstSwitchRunsEvenIfTheRuleCantBeInstalled() {
+        let script = PrivilegedAccess.setupScript(ruleText: "rule", command: PMSet.command(disableSleep: true))
+        XCTAssertTrue(script.hasPrefix("( /bin/mkdir"))
+        XCTAssertTrue(script.hasSuffix("exit 1; } ); '/usr/bin/pmset' '-a' 'disablesleep' '1'"))
+    }
+
+    @MainActor
+    func testTheRuleIsValidForSudo() throws {
+        let rule = try PrivilegedAccess.ruleText(user: "dev", commands: [PMSet.command(disableSleep: false), PMSet.command(disableSleep: true)])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("perch-rule-\(UUID().uuidString)")
+        try (rule + "\n").write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertTrue(Shell.runSync("/usr/sbin/visudo", ["-cqf", file.path]).succeeded)
+    }
+
     func testShellQuote() {
         XCTAssertEqual(PrivilegedAccess.shellQuote("it's"), #"'it'\''s'"#)
     }
