@@ -20,20 +20,15 @@ struct MenuPanelView: View {
                 .padding(.top, 12)
                 .padding(.bottom, Layout.statsGap)
 
-            if !app.agents.sessions.isEmpty {
-                AgentSessionList()
-                SectionDivider()
-            }
+            AgentsSection()
 
             ControlsSection()
 
             if app.system.hasReadings {
                 SystemReadings()
                     .padding(.top, Layout.readingsGap)
-                if app.traffic.showsApps {
-                    TrafficAppsList()
-                }
             }
+            OpenDetails()
 
             if let notice = primary.notice {
                 NoticeRow(notice: notice)

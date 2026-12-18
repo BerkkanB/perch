@@ -53,7 +53,13 @@ struct NotchRootView: View {
                     .transition(.opacity)
             }
         case .expanded?:
-            NotchListContent(model: model)
+            Group {
+                if let session = model.requestingSession {
+                    NotchRequestContent(model: model, session: session)
+                } else {
+                    NotchListContent(model: model)
+                }
+            }
                 .frame(size: model.bodySize(for: .expanded))
                 .transition(Motion.reduceMotion ? .opacity : .opacity
                     .combined(with: .scale(scale: 0.97, anchor: .top))
@@ -94,25 +100,53 @@ private struct NotchListContent: View {
                 .padding(.horizontal, Layout.rowInset)
                 .padding(.bottom, Layout.statsGap)
 
-            if !app.agents.sessions.isEmpty {
-                AgentSessionList()
-                SectionDivider()
-            }
+            AgentsSection()
 
             ControlsSection()
 
             if app.system.hasReadings {
                 SystemReadings()
                     .padding(.top, Layout.readingsGap)
-                if app.traffic.showsApps {
-                    TrafficAppsList()
-                }
             }
+            OpenDetails()
 
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Layout.panelInset)
         .environment(\.agentListWidth, model.listWidth)
+    }
+}
+
+/// The notch opened by itself because an agent asks something: only that session and what it
+/// wants, not the whole list.
+private struct NotchRequestContent: View {
+    let model: NotchModel
+    let session: AgentSession
+
+    var body: some View {
+        AgentSessionCard(session: session, name: model.displayName(of: session))
+            .frame(height: Layout.sessionCardHeight(for: session, listWidth: model.listWidth), alignment: .top)
+            .padding(.top, model.geometry.notchHeight + Layout.requestTop)
+            .padding(.horizontal, Layout.panelInset)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .environment(\.agentListWidth, model.listWidth)
+    }
+}
+
+/// The agent sessions and what they left running, with the line under them; nothing when there
+/// are neither.
+struct AgentsSection: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let hasSessions = !app.agents.sessions.isEmpty
+        let leftovers = app.agents.leftovers
+
+        if hasSessions || !leftovers.isEmpty {
+            if hasSessions { AgentSessionList() }
+            if !leftovers.isEmpty { LeftoversRow(shells: leftovers) }
+            SectionDivider()
+        }
     }
 }
 
@@ -184,14 +218,17 @@ private struct BadgeWings: View {
     }
 }
 
-/// What an agent is doing, beside the camera: the dot grid (or a pulsing dot) in its state color,
-/// the project and "+N" when more agents are busy on the left; a symbol and the file or command
-/// on the right ("✎ middleware.ts"). Both sides are the same width.
+/// What an agent is doing, beside the camera: its manager (see `AgentCharacter`) in its state
+/// color, the project and "+N" when more agents are busy on the left; a symbol and the file or
+/// command on the right ("✎ middleware.ts"), or its workers once only they are busy. Both sides
+/// are the same width.
+///
+/// An agent that keeps a task list shows that instead, with more room: what it's about to do on
+/// the left, the step it's on and the next ones on the right, scrolling when they're long.
 ///
 /// It changes every few seconds while agents work, so the changes play in Core Animation: the
-/// next agent's turn cross-fades the name and the right wing (the dot grid stays, every grid
-/// keeping the same time), and a new glance cross-fades the text and replaces the symbol. Only a
-/// change of state, which is rare, still animates in SwiftUI.
+/// next agent's turn cross-fades the name and the right wing (the manager stays), and a new
+/// glance cross-fades the text and replaces the symbol.
 private struct AgentWings: View, Equatable {
     let badge: AgentBadge
     let turn: BadgeTurn
@@ -201,17 +238,10 @@ private struct AgentWings: View, Equatable {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 7) {
-                AgentStatusMark(state: badge.state, size: .notch)
-                    .animation(.easeInOut(duration: 0.2), value: badge.state)
-                    // Another agent gets a mark of its own, at once, as before.
-                    .id(badge.id)
+                CharacterView(.manager(badge.state))
                 LayerCrossfade(key: turn, fade: BadgeTurn.fade) {
                     HStack(spacing: 7) {
-                        Text(badge.name)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(Ink.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                        badge.title
                         if badge.others > 0 {
                             Text("+\(badge.others)")
                                 .font(.system(size: 11, weight: .semibold))
@@ -222,12 +252,26 @@ private struct AgentWings: View, Equatable {
                 }
             }
             .padding(.leading, 14)
+            .padding(.trailing, 8)
             .frame(width: wing, alignment: .leading)
 
             Spacer(minLength: notchWidth)
 
-            GlanceWing(turn: turn, glance: badge.glance, color: badge.state.color)
+            if let steps = badge.stepLine {
+                LayerCrossfade(key: turn, fade: BadgeTurn.fade) {
+                    steps.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(.leading, 8)
+                .padding(.trailing, 14)
                 .frame(width: wing)
+            } else if badge.workers + badge.scripts > 0 {
+                WorkerRow(count: badge.workers, scripts: badge.scripts)
+                    .padding(.trailing, 12)
+                    .frame(width: wing, alignment: .trailing)
+            } else {
+                GlanceWing(turn: turn, glance: badge.glance, color: badge.state.color)
+                    .frame(width: wing)
+            }
         }
         .accessibilityElement()
         .accessibilityLabel(badge.accessibilityLabel)
@@ -287,10 +331,7 @@ private struct DoneWings: View {
         HStack(spacing: 0) {
             HStack(spacing: Done.tickGap) {
                 DoneTick(tint: message.tint, size: Done.tickSize)
-                Text(message.title)
-                    .font(.system(size: Done.titleSize, weight: .semibold))
-                    .foregroundStyle(Ink.primary)
-                    .lineLimit(1)
+                MarqueeText(message.title, color: Ink.primary, size: Done.titleSize, weight: .semibold)
                     .modifier(emerging(from: -1, delay: 0.06))
             }
             .padding(.leading, Done.edgePadding)

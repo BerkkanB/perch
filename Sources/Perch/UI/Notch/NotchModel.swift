@@ -46,7 +46,28 @@ struct AgentBadge: Equatable {
     var others: Int
     var state: AgentSession.State
     var glance: AgentGlance
+    /// What it's about to do, in its own words, shown instead of the name.
+    var intro: String?
+    /// The step it's on and the ones after it, shown instead of the glance.
+    var steps: [String] = []
+    /// Subagents still running once its turn is over, shown as workers instead of the glance.
+    var workers = 0
+    /// And its background scripts.
+    var scripts = 0
     var accessibilityLabel: String
+
+    /// The left wing's text.
+    var title: MarqueeText {
+        MarqueeText(runs: [.init(text: intro ?? name, color: Ink.primary)], weight: .medium)
+    }
+
+    /// The right wing's: the current step in the state color, the rest dimmed.
+    var stepLine: MarqueeText? {
+        guard let current = steps.first else { return nil }
+        return MarqueeText(runs: [.init(text: current, color: state.color)] + steps.dropFirst().map {
+            .init(text: "   ·   \($0)", color: Ink.secondary)
+        })
+    }
 }
 
 /// The notch's state. `targetPhase` is what it should show; `NotchController` animates the
@@ -67,6 +88,23 @@ final class NotchModel {
 
     var geometry: NotchGeometry
     var isExpanded = false
+    /// The session whose request opened the notch by itself, which then shows only that. It stays
+    /// set while the notch closes, so the content doesn't change on its way out.
+    private(set) var requestingSessionID: String?
+
+    var requestingSession: AgentSession? {
+        requestingSessionID.flatMap { id in app.agents.sessions.first { $0.id == id } }
+    }
+
+    /// Called whenever the notch opens or stays open.
+    func updateRequestingSession() {
+        // The request on screen stays until it's answered or put off: another one taking its place
+        // under the pointer could get the click.
+        let current = requestingSession?.approval.map { !app.agents.isPutOff($0) } ?? false
+        let id = isExpanded ? nil : current ? requestingSessionID : app.agents.openingApproval?.id
+        if id != requestingSessionID { requestingSessionID = id }
+    }
+
     /// Pins a phase, for screenshots and demos.
     var forcedPhase: Phase?
 
@@ -86,8 +124,9 @@ final class NotchModel {
 
     var targetPhase: Phase {
         if let forcedPhase { return forcedPhase }
-        // An agent waiting for approval opens the notch by itself and keeps it open.
-        if app.agents.pendingApproval != nil { return .expanded }
+        // An agent waiting for approval opens the notch by itself and keeps it open, until you
+        // answer or put it off.
+        if app.agents.openingApproval != nil { return .expanded }
         if isExpanded { return .expanded }
         if app.prefs.notchShowsHUD, app.hud.current != nil { return .hud }
         if geometry.hasNotch, glanceSession != nil || (app.prefs.notchShowsBadge && badgeModule != nil) { return .badge }
@@ -100,19 +139,32 @@ final class NotchModel {
         guard app.prefs.notchShowsAgentActivity else { return nil }
         let active = app.agents.activeSessions
         guard !active.isEmpty else { return nil }
-        if let waiting = active.first(where: { $0.state == .waiting }) { return waiting }
+        if let waiting = active.first(where: { $0.shownState == .waiting }) { return waiting }
         return active[glanceRotation % active.count]
+    }
+
+    /// The session the collapsed notch shows, when `offset` points right of its middle: anywhere on
+    /// the right wing, where what it does or asks is.
+    func sessionShown(at offset: CGFloat) -> AgentSession? {
+        guard offset > geometry.notchWidth / 2 else { return nil }
+        return glanceSession
     }
 
     /// What the collapsed notch shows for `glanceSession`.
     var glanceBadge: AgentBadge? {
         glanceSession.map { session in
-            AgentBadge(
+            // Only while it works: needing you matters more than the plan.
+            let plan = session.state == .working ? session.plan : nil
+            return AgentBadge(
                 id: session.id,
                 name: displayName(of: session),
                 others: otherActiveSessions,
-                state: session.state,
+                state: session.shownState,
                 glance: session.badgeGlance,
+                intro: plan?.intro,
+                steps: plan?.remaining.map(\.text) ?? [],
+                workers: session.shownState == .background ? session.background.agents.count : 0,
+                scripts: session.shownState == .background ? session.background.shells.count : 0,
                 accessibilityLabel: "\(session.project): \(session.statusText)"
             )
         }
@@ -148,9 +200,33 @@ final class NotchModel {
     /// How far the badge extends on each side of the camera. Both sides always match, sized for
     /// the fuller one: the symbol (and a thermometer when hot) on the left, time left on the right.
     var badgeWing: CGFloat {
-        if glanceSession != nil { return 112 }
+        if let session = glanceSession {
+            let hasMuchToSay = session.state == .working ? session.plan != nil : session.question != nil
+            let wing = hasMuchToSay ? Self.planWing : Self.agentWing
+            return wing + Self.othersRoom(otherActiveSessions)
+        }
         if badgeModule?.timer?.isRunning == true { return 58 }
         return isRunningHot ? 50 : 32
+    }
+
+    static let agentWing: CGFloat = 160
+    /// Room for an agent's intro and steps to scroll through.
+    static let planWing: CGFloat = 230
+
+    /// What "+2" takes beside the text: the notch gets that much wider, so the text keeps its room.
+    static func othersRoom(_ others: Int) -> CGFloat {
+        guard others > 0 else { return 0 }
+        let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        return ceil(("+\(others)" as NSString).size(withAttributes: [.font: font]).width) + 7
+    }
+
+    /// How long the badge stays with the agent it shows before the next one's turn: long enough
+    /// to read its intro and steps once.
+    var glanceTurnDuration: TimeInterval {
+        guard let badge = glanceBadge, badge.intro != nil || !badge.steps.isEmpty else { return 4 }
+        let room = Self.planWing - 50
+        let longest = max(badge.title.roundDuration(in: room), badge.stepLine?.roundDuration(in: room) ?? 0)
+        return min(max(4, longest), 30)
     }
 
     /// How far a HUD extends on each side of the camera.
@@ -197,6 +273,8 @@ final class NotchModel {
 
     /// The open list's vertical rhythm, shared with `NotchListContent`.
     enum List {
+        /// Above the one session shown when an agent's request opens the notch.
+        static let requestTop: CGFloat = 4
         static let statsTop: CGFloat = 8
         static let statsHeight: CGFloat = 18
         static let statsGap: CGFloat = 10
@@ -220,7 +298,6 @@ final class NotchModel {
         // approval or questions, is measured in AgentRows.swift.
         static let approvalButtonsHeight: CGFloat = 28
         static let moreRowHeight: CGFloat = 24
-        static let maxCompactSessions = 3
         /// The line between the sessions and the switches, with its margins.
         static let sectionDivider: CGFloat = 13
     }
@@ -255,8 +332,9 @@ final class NotchModel {
     var canvasSize: CGSize {
         let open = bodySize(for: .expanded)
         let radii = radii(for: .expanded)
-        // Also room for the widest done message, and the glow around it.
-        let widestHUD = geometry.notchWidth + 2 * Done.maxWing + 2 * self.radii(for: .hud).top
+        // Also room for the widest wings, an agent's plan or a done message, and the glow around it.
+        let widestWing = max(Done.maxWing, Self.planWing + Self.othersRoom(99))
+        let widestHUD = geometry.notchWidth + 2 * widestWing + 2 * self.radii(for: .hud).top
         let width = max(open.width + 2 * radii.top, widestHUD)
         return CGSize(width: width + 2 * Self.shadowPadding, height: open.height + Self.shadowPadding)
     }
@@ -271,7 +349,10 @@ final class NotchModel {
     }
 
     var expandedHeight: CGFloat {
-        geometry.notchHeight + List.statsTop + List.statsHeight + List.statsGap
+        if let session = requestingSession {
+            return geometry.notchHeight + List.requestTop + List.sessionCardHeight(for: session, listWidth: listWidth) + List.bottom
+        }
+        return geometry.notchHeight + List.statsTop + List.statsHeight + List.statsGap
             + sessionsHeight + controlsHeight + readingsHeight + List.bottom
     }
 
@@ -282,26 +363,20 @@ final class NotchModel {
         return List.primaryHeight + List.controlsGap + rows * List.tileHeight + (rows - 1) * List.tileSpacing
     }
 
-    /// The storage, memory and network tiles, and today's apps when they're open; nothing until
-    /// the first reading.
+    /// The storage, memory and network tiles (nothing until the first reading), and the details
+    /// open under them.
     var readingsHeight: CGFloat {
-        guard app.system.hasReadings else { return 0 }
-        var height = List.readingsGap + List.tileHeight
-        if app.traffic.showsApps {
-            height += TrafficAppsList.height(appCount: app.traffic.today?.apps.count ?? 0)
-        }
-        return height
+        (app.system.hasReadings ? List.readingsGap + List.tileHeight : 0) + OpenDetails.height(app: app)
     }
 
     /// The agent sessions block, divider included; nothing when there are no sessions.
     var sessionsHeight: CGFloat {
-        let sessions = app.agents.sessions
-        guard let first = sessions.first else { return 0 }
-        let compact = min(sessions.count - 1, List.maxCompactSessions)
-        let hidden = sessions.count - 1 - compact
+        let (sessions, hidden) = app.agents.listedSessions()
+        let leftovers = app.agents.leftovers.isEmpty ? 0 : List.rowHeight
+        guard let first = sessions.first else { return leftovers > 0 ? leftovers + List.sectionDivider : 0 }
         var height = List.sessionCardHeight(for: first, listWidth: listWidth)
-        height += CGFloat(compact) * (List.rowSpacing + List.rowHeight)
-        if hidden > 0 { height += List.rowSpacing + List.moreRowHeight }
-        return height + List.sectionDivider
+        height += CGFloat(sessions.count - 1) * (List.rowSpacing + List.rowHeight)
+        if hidden > 0 || app.agents.showsAllSessions { height += List.rowSpacing + List.moreRowHeight }
+        return height + leftovers + List.sectionDivider
     }
 }

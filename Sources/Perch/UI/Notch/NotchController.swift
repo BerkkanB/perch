@@ -45,7 +45,19 @@ final class NotchController {
         }
         observeChanges { [weak self] in
             guard let self else { return }
+            let isStandByShown = app.isStandByShown
+            DispatchQueue.main.async {
+                self.canvas?.isKeptAway = isStandByShown
+                self.hotZone?.isKeptAway = isStandByShown
+                // The hot zone only belongs on a screen with a notch.
+                if !isStandByShown { self.updateMouseHandling(for: self.shownPhase) }
+            }
+        }
+        observeChanges { [weak self] in
+            guard let self else { return }
             let target = model.targetPhase
+            if target == .expanded { model.updateRequestingSession() }
+            let takesText = target == .expanded && app.agents.pendingApproval != nil
             let badgeWidth = model.bodySize(for: .badge).width
             let hudWidth = model.bodySize(for: .hud).width
             let openHeight = model.bodySize(for: .expanded).height
@@ -65,8 +77,9 @@ final class NotchController {
                 }
                 self.shownHUDWidth = hudWidth
                 if openHeight != self.shownOpenHeight {
-                    self.resizeOpen(from: self.shownOpenHeight, to: openHeight)
+                    self.resizeOpen(from: self.shownOpenHeight, to: openHeight, staysOpen: target == .expanded)
                 }
+                self.canvas?.takesText = takesText
                 self.shownBadgeWidth = badgeWidth
                 self.shownOpenHeight = openHeight
                 self.show(target)
@@ -82,11 +95,15 @@ final class NotchController {
         glanceTimer?.invalidate()
         glanceTimer = nil
         guard on else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+        var turnStarted = Date.now
+        let timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
+                // An agent with a longer text to scroll through keeps its turn for a few ticks.
+                guard let self, Date.now.timeIntervalSince(turnStarted) + timer.tolerance >= self.model.glanceTurnDuration else { return }
+                turnStarted = .now
                 // Not in a SwiftUI animation: the badge cross-fades to the next agent in Core
                 // Animation (see `AgentWings`).
-                self?.model.glanceRotation += 1
+                self.model.glanceRotation += 1
             }
         }
         timer.tolerance = 0.4
@@ -102,7 +119,7 @@ final class NotchController {
 
     /// Sessions came or went, or an approval appeared: the open list changed height. The panel
     /// grows at once and shrinks after the shape has, and an open notch springs to the new height.
-    private func resizeOpen(from old: CGFloat, to new: CGFloat) {
+    private func resizeOpen(from old: CGFloat, to new: CGFloat, staysOpen: Bool) {
         guard let canvas else { return }
         canvasShrinkTask?.cancel()
         let target = frame(for: model.canvasSize)
@@ -115,7 +132,7 @@ final class NotchController {
                 canvas.setFrame(self.frame(for: self.model.canvasSize), display: true)
             }
         }
-        if shownPhase == .expanded, old > 0 {
+        if shownPhase == .expanded, staysOpen, old > 0 {
             canvasView?.setShape(height: new, spring: new > old ? Motion.drop : Motion.lift)
         }
     }
@@ -148,6 +165,8 @@ final class NotchController {
     func collapse() {
         hoverTask?.cancel()
         model.isExpanded = false
+        // It opens short again next time.
+        if app.agents.showsAllSessions { app.agents.showsAllSessions = false }
     }
 
     // MARK: Animation
@@ -293,6 +312,7 @@ final class NotchController {
 
     private func makeCanvas() -> NotchPanel {
         let panel = NotchPanel()
+        panel.isKeptAway = app.isStandByShown
         let root = NotchRootView(model: model).environment(app)
         let hosting = FirstMouseHostingView(rootView: root)
         hosting.sizingOptions = []
@@ -304,11 +324,12 @@ final class NotchController {
 
     private func makeHotZone() -> NotchPanel {
         let panel = NotchPanel()
+        panel.isKeptAway = app.isStandByShown
         // Explicitly accepting mouse events makes the fully transparent panel clickable.
         panel.ignoresMouseEvents = false
         let view = NotchHotZoneView(frame: .zero)
         view.onHoverChange = { [weak self] inside in self?.hoverChanged(inside) }
-        view.onClick = { [weak self] in self?.expand() }
+        view.onClick = { [weak self] offset in self?.clicked(at: offset) }
         panel.contentView = view
         return panel
     }
@@ -345,11 +366,30 @@ final class NotchController {
         )
     }
 
+    // MARK: Click
+
+    /// Opens the notch, or with a click on what an agent does or asks, right of the camera, that
+    /// session in its app, without the notch opening on the way.
+    private func clicked(at offset: CGFloat) {
+        hoverTask?.cancel()
+        guard shownPhase == .badge, let session = model.sessionShown(at: offset) else {
+            expand()
+            return
+        }
+        // The pointer is still on the notch, which must not open under it now.
+        hoverIgnoredUntil = .now.addingTimeInterval(1.5)
+        swell(false)
+        app.openInApp(session)
+    }
+
+    /// Resting the pointer on the notch does nothing until then.
+    private var hoverIgnoredUntil = Date.distantPast
+
     // MARK: Hover
 
     private func hoverChanged(_ inside: Bool) {
         hoverTask?.cancel()
-        guard !model.isExpanded, model.geometry.hasNotch else { return }
+        guard !model.isExpanded, model.geometry.hasNotch, Date.now >= hoverIgnoredUntil else { return }
         swell(inside)
         guard inside, app.prefs.notchExpandsOnHover else { return }
         // Opening waits for the hover-intent delay, so sweeping past the notch doesn't open it.
@@ -396,8 +436,9 @@ final class NotchController {
         exitWatcher = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                // An approval keeps the notch open until it's answered.
-                if self.app.agents.pendingApproval != nil
+                // An approval keeps the notch open until it's answered or put off.
+                // So does typing in it, until you click elsewhere.
+                if self.app.agents.openingApproval != nil || self.canvas?.isKeyWindow == true
                     || self.openRect.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) {
                     outsideSince = nil
                 } else if let since = outsideSince {

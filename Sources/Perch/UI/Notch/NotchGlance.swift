@@ -221,8 +221,8 @@ final class GlanceWingView: NSView {
 
     private var textKey: TextKey?
 
-    /// Draws the text in the room the symbol leaves it, truncated the way the row truncated it,
-    /// unless it's already there.
+    /// Draws the text in the room the symbol leaves it, scrolling when it's longer, unless it's
+    /// already there.
     private func updateText() {
         guard let shown else { return }
         let symbolRoom = shown.glance.symbol.map { layoutWidth($0) + Self.spacing } ?? 0
@@ -234,11 +234,7 @@ final class GlanceWingView: NSView {
         textKey = key
         textHost.rootView = AnyView(
             ProposedWidth(width: key.room) {
-                Text(key.text)
-                    .font(.system(size: Self.fontSize))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(key.color)
+                MarqueeText(key.text, color: key.color, size: Self.fontSize)
             }
             .environment(\.colorScheme, key.colorScheme ?? .dark)
         )
