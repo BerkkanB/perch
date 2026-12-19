@@ -30,6 +30,10 @@ struct NotchRootView: View {
                 .equatable()
                 .frame(size: model.bodySize(for: .badge))
                 .transition(.opacity)
+            } else if model.showsSetupBadge {
+                SetupWings(wing: model.badgeWing, notchWidth: model.geometry.notchWidth)
+                    .frame(size: model.bodySize(for: .badge))
+                    .transition(.opacity)
             } else if let module = model.badgeModule {
                 BadgeWings(module: module, model: model)
                     .frame(size: model.bodySize(for: .badge))
@@ -99,6 +103,11 @@ private struct NotchListContent: View {
                 .padding(.top, Layout.statsTop)
                 .padding(.horizontal, Layout.rowInset)
                 .padding(.bottom, Layout.statsGap)
+
+            if app.needsSetup {
+                SetupSection()
+                SectionDivider()
+            }
 
             AgentsSection()
 

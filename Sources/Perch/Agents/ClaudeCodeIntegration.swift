@@ -1,7 +1,9 @@
 import Foundation
 import Observation
 
-/// Connects Claude Code to Perch by adding hooks and a status line to `~/.claude/settings.json`.
+/// Connects Claude Code to Perch by adding hooks and a status line to `settings.json` in each
+/// configuration folder you pick (`~/.claude`, and others used through `CLAUDE_CONFIG_DIR`; see
+/// `ClaudeConfigs`).
 ///
 /// Every entry Perch adds runs `~/.perch/bin/perch-hook`, which is how Perch finds (and removes)
 /// its own entries; everything else in the file is left as it was. The file is backed up to
@@ -10,35 +12,45 @@ import Observation
 @MainActor
 @Observable
 final class ClaudeCodeIntegration {
-    private(set) var isConnected = false
+    /// Every configuration folder found, `~/.claude` first.
+    private(set) var folders: [URL] = [ClaudeConfigs.standard]
+    /// The folders Perch is connected to.
+    private(set) var connected: Set<URL> = []
     private(set) var lastError: String?
+
+    /// Connected to at least one.
+    var isConnected: Bool { !connected.isEmpty }
+
+    func isConnected(_ folder: URL) -> Bool { connected.contains(folder.standardizedFileURL) }
 
     nonisolated static let perchDirectory = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".perch")
     nonisolated static let helperURL = perchDirectory.appendingPathComponent("bin/perch-hook")
-    nonisolated static let statusLineChainURL = perchDirectory.appendingPathComponent("statusline-chain")
-    nonisolated static let settingsURL = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/settings.json")
+
+    nonisolated static func settingsURL(in folder: URL) -> URL {
+        folder.appendingPathComponent("settings.json")
+    }
 
     /// Events Perch listens to. Tool events take a matcher; the rest don't.
     nonisolated static let toolEvents = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"]
     nonisolated static let otherEvents = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"]
 
     func refresh() {
-        let settings = (try? Self.readSettings()) ?? [:]
-        isConnected = Self.containsPerch(settings)
+        folders = ClaudeConfigs.all().map(\.standardizedFileURL)
+        connected = Set(folders.filter { Self.containsPerch((try? Self.readSettings(in: $0)) ?? [:]) })
     }
 
-    func connect() {
+    func connect(_ folder: URL = ClaudeConfigs.standard) {
         do {
             try Self.ensurePerchDirectory()
             try installHelper()
-            var settings = try Self.readSettings()
-            try backUp()
+            var settings = try Self.readSettings(in: folder)
+            try backUp(folder)
 
             if let existing = Self.statusLineCommand(in: settings), !existing.contains("perch-hook") {
-                try existing.write(to: Self.statusLineChainURL, atomically: true, encoding: .utf8)
+                try existing.write(to: ClaudeConfigs.statusLineChain(for: folder, in: Self.perchDirectory), atomically: true, encoding: .utf8)
             }
             settings = Self.addingPerch(to: settings, helperPath: Self.helperURL.path)
-            try Self.writeSettings(settings)
+            try Self.writeSettings(settings, in: folder)
             lastError = nil
         } catch {
             lastError = error.localizedDescription
@@ -46,14 +58,15 @@ final class ClaudeCodeIntegration {
         refresh()
     }
 
-    func disconnect() {
+    func disconnect(_ folder: URL = ClaudeConfigs.standard) {
         do {
-            var settings = try Self.readSettings()
-            try backUp()
-            let chained = try? String(contentsOf: Self.statusLineChainURL, encoding: .utf8)
+            var settings = try Self.readSettings(in: folder)
+            try backUp(folder)
+            let chain = ClaudeConfigs.statusLineChain(for: folder, in: Self.perchDirectory)
+            let chained = try? String(contentsOf: chain, encoding: .utf8)
             settings = Self.removingPerch(from: settings, restoringStatusLine: chained?.trimmingCharacters(in: .whitespacesAndNewlines))
-            try Self.writeSettings(settings)
-            try? FileManager.default.removeItem(at: Self.statusLineChainURL)
+            try Self.writeSettings(settings, in: folder)
+            try? FileManager.default.removeItem(at: chain)
             lastError = nil
         } catch {
             lastError = error.localizedDescription
@@ -71,14 +84,16 @@ final class ClaudeCodeIntegration {
 
     /// Adds the events this version of Perch listens to that the one you connected with didn't.
     func addMissingEventsIfNeeded() {
-        guard isConnected, let settings = try? Self.readSettings() else { return }
-        let missing = Self.missingEvents(in: settings)
-        guard !missing.isEmpty else { return }
-        do {
-            try backUp()
-            try Self.writeSettings(Self.addingHooks(for: missing, to: settings, helperPath: Self.helperURL.path))
-        } catch {
-            lastError = error.localizedDescription
+        for folder in connected {
+            guard let settings = try? Self.readSettings(in: folder) else { continue }
+            let missing = Self.missingEvents(in: settings)
+            guard !missing.isEmpty else { continue }
+            do {
+                try backUp(folder)
+                try Self.writeSettings(Self.addingHooks(for: missing, to: settings, helperPath: Self.helperURL.path), in: folder)
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
         refresh()
     }
@@ -202,26 +217,29 @@ final class ClaudeCodeIntegration {
         _ = try manager.replaceItemAt(target, withItemAt: temporary)
     }
 
-    private func backUp() throws {
-        guard FileManager.default.fileExists(atPath: Self.settingsURL.path) else { return }
+    private func backUp(_ folder: URL) throws {
+        let settingsURL = Self.settingsURL(in: folder)
+        guard FileManager.default.fileExists(atPath: settingsURL.path) else { return }
         let stamp = ISO8601DateFormatter().string(from: .now).replacingOccurrences(of: ":", with: "-")
-        let backup = Self.perchDirectory.appendingPathComponent("backups/claude-settings-\(stamp).json")
-        try FileManager.default.copyItem(at: Self.settingsURL, to: backup)
+        let name = folder.lastPathComponent.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let backup = Self.perchDirectory.appendingPathComponent("backups/\(name)-settings-\(stamp).json")
+        try FileManager.default.copyItem(at: settingsURL, to: backup)
     }
 
-    nonisolated static func readSettings() throws -> [String: Any] {
+    nonisolated static func readSettings(in folder: URL) throws -> [String: Any] {
+        let settingsURL = settingsURL(in: folder)
         guard FileManager.default.fileExists(atPath: settingsURL.path) else { return [:] }
         let data = try Data(contentsOf: settingsURL)
         guard !data.isEmpty else { return [:] }
         guard let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: "~/.claude/settings.json isn't a JSON object."])
+            throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: "\(ClaudeConfigs.displayName(of: folder))/settings.json isn't a JSON object."])
         }
         return settings
     }
 
-    nonisolated private static func writeSettings(_ settings: [String: Any]) throws {
-        try FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    nonisolated private static func writeSettings(_ settings: [String: Any], in folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try data.write(to: settingsURL, options: .atomic)
+        try data.write(to: settingsURL(in: folder), options: .atomic)
     }
 }

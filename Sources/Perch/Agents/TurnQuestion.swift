@@ -36,11 +36,12 @@ struct TranscriptTail: Equatable {
         text.trimmingCharacters(in: .whitespacesAndNewlines).range(of: #"^<[a-z][a-z0-9_-]*[ >]"#, options: .regularExpression) != nil
     }
 
-    static let projects = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/projects")
+    /// Every configuration folder's, for sessions run with another `CLAUDE_CONFIG_DIR` too.
+    static var projects: [URL] { ClaudeConfigs.all().map { $0.appendingPathComponent("projects") } }
 
     /// Reads the end of the session's transcript, which can be very long.
-    static func read(sessionID: String, in projects: URL = projects, bytes: UInt64 = 400_000) -> TranscriptTail? {
-        let folders = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? []
+    static func read(sessionID: String, in projects: [URL] = projects, bytes: UInt64 = 400_000) -> TranscriptTail? {
+        let folders = projects.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
         let files = folders.map { $0.appendingPathComponent("\(sessionID).jsonl") }
         guard let file = files.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
               let handle = try? FileHandle(forReadingFrom: file),

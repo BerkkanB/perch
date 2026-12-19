@@ -28,6 +28,9 @@ struct AgentSession: Identifiable, Equatable {
     var state: State
     var startedAt: Date
     var updatedAt: Date
+    /// Where it goes in the list: its last event, taken at most every 10 s while nothing changes,
+    /// so a busy session doesn't jump to the top at every tool call.
+    var orderedAt = Date.now
     /// When you sent the prompt it's working on, for "Done 4m".
     var turnStartedAt: Date?
     var terminal: TerminalInfo?
@@ -36,8 +39,7 @@ struct AgentSession: Identifiable, Equatable {
     var plan: AgentPlan?
     var background = BackgroundWork()
     /// The main conversation's turn ended, though its subagents may still send events.
-    var isTurnOver = false
-    /// The agent's own process, to look for its background shells under.
+    var isTurnOver = false    /// The agent's own process, to look for its background shells under.
     var processID: Int32?
     /// The session's name in Claude Code.
     var title: String?

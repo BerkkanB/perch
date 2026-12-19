@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import XCTest
 @testable import Perch
 
@@ -94,9 +95,9 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(session.lastPrompt, "fix the auth bug in middleware")
         XCTAssertEqual(session.terminal?.bundleID, "com.mitchellh.ghostty")
 
-        // A second, finished session sorts below the working one.
+        // A second session's event is the latest, so it comes first.
         center.simulate(["hook_event_name": "Stop", "session_id": "b", "cwd": "/code/web"])
-        XCTAssertEqual(center.sessions.map(\.project), ["api", "web"])
+        XCTAssertEqual(center.sessions.map(\.project), ["web", "api"])
 
         // A permission request waits, and moves its session to the top.
         center.simulate(["hook_event_name": "PermissionRequest", "session_id": "b", "tool_name": "Bash", "tool_input": ["command": "npm install lodash"]])
@@ -122,16 +123,27 @@ final class AgentEventTests: XCTestCase {
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "one", "cwd": "/code/app", "prompt": "add login tests"])
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "two", "cwd": "/code/app", "prompt": "fix flaky build"])
         for step in 0..<6 {
-            let id = step.isMultiple(of: 2) ? "two" : "one"
+            let id = step.isMultiple(of: 2) ? "one" : "two"
             center.simulate(["hook_event_name": "PreToolUse", "session_id": id, "tool_name": "Read", "tool_input": ["file_path": "/f\(step).swift"]])
-            XCTAssertEqual(center.sessions.map(\.id), ["claude:one", "claude:two"], "order must not follow the latest event")
+            XCTAssertEqual(center.sessions.map(\.id), ["claude:two", "claude:one"], "within 10 s, carrying on doesn't move a session")
         }
         XCTAssertEqual(center.sessions[0].glance?.text, "f5.swift")
         XCTAssertEqual(center.sessions[1].glance?.text, "f4.swift")
 
+        // A change of state moves it at once: here, asking for permission.
+        center.simulate(["hook_event_name": "PermissionRequest", "session_id": "one", "tool_name": "Bash"])
+        XCTAssertEqual(center.sessions.first?.id, "claude:one")
+
         let names = center.displayNames
         XCTAssertEqual(names["claude:one"], "app · add login tests")
         XCTAssertEqual(names["claude:two"], "app · fix flaky build")
+    }
+
+    func testASessionMovesUpAtMostEveryTenSecondsUnlessItsStateChanges() {
+        let start = Date(timeIntervalSince1970: 1000)
+        XCTAssertEqual(AgentCenter.orderedAt(after: start, stateChanged: false, now: start + 9), start)
+        XCTAssertEqual(AgentCenter.orderedAt(after: start, stateChanged: false, now: start + 10), start + 10)
+        XCTAssertEqual(AgentCenter.orderedAt(after: start, stateChanged: true, now: start + 1), start + 1)
     }
 
     @MainActor
@@ -470,6 +482,66 @@ final class BackgroundWorkTests: XCTestCase {
     }
 }
 
+/// What the collapsed notch shows: what just happened first, then the latest question, and a
+/// finished session until you look.
+final class GlanceTests: XCTestCase {
+    @MainActor
+    private func makeCenter() throws -> AgentCenter {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        return AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
+    }
+
+    @MainActor
+    func testWhatJustHappenedIsInTheSpotlight() throws {
+        let center = try makeCenter()
+        center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
+        XCTAssertEqual(center.spotlightID, "claude:a", "started working")
+        center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "b", "prompt": "go"])
+        XCTAssertEqual(center.spotlightID, "claude:b")
+        center.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Read", "tool_input": ["file_path": "/f"]])
+        XCTAssertEqual(center.spotlightID, "claude:b", "carrying on isn't news")
+        center.simulate(["hook_event_name": "Stop", "session_id": "a"])
+        XCTAssertEqual(center.spotlightID, "claude:a", "finishing is")
+    }
+
+    @MainActor
+    func testAFinishedSessionOnlyShowsForAWhile() throws {
+        let center = try makeCenter()
+        center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
+        center.simulate(["hook_event_name": "Stop", "session_id": "a"])
+        XCTAssertEqual(center.spotlightID, "claude:a", "shown for a few seconds")
+        XCTAssertTrue(center.activeSessions.isEmpty, "then nothing keeps it there")
+    }
+
+    func testStandByDoesntReopenRightAfterClosing() {
+        // Touch ID isn't input macOS counts: the Mac still looks idle for 10 minutes.
+        XCTAssertFalse(StandByController.opensWhenIdle(idle: 600, sinceClosed: 3, minutes: 5))
+        XCTAssertTrue(StandByController.opensWhenIdle(idle: 600, sinceClosed: 300, minutes: 5))
+        XCTAssertFalse(StandByController.opensWhenIdle(idle: 10, sinceClosed: 9999, minutes: 5))
+    }
+}
+
+final class ClaudeConfigTests: XCTestCase {
+    func testFindsEveryConfigurationFolder() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let manager = FileManager.default
+        for (folder, file) in [(".claude", "settings.json"), (".claude-work", "sessions"), (".claude-ipc", "inbox"), (".claudeish", "settings.json")] {
+            try manager.createDirectory(at: home.appendingPathComponent(folder).appendingPathComponent(file == "settings.json" ? "" : file), withIntermediateDirectories: true)
+            if file == "settings.json" { try Data("{}".utf8).write(to: home.appendingPathComponent(folder).appendingPathComponent(file)) }
+        }
+        defer { try? manager.removeItem(at: home) }
+        XCTAssertEqual(ClaudeConfigs.all(in: home).map(\.lastPathComponent), [".claude", ".claude-work"], "not folders Claude Code doesn't use")
+    }
+
+    func testEachFolderKeepsItsOwnStatusLine() {
+        XCTAssertEqual(ClaudeConfigs.chainName(forConfigDirectory: nil), "statusline-chain")
+        XCTAssertEqual(ClaudeConfigs.chainName(forConfigDirectory: "/Users/me/.claude"), "statusline-chain")
+        XCTAssertEqual(ClaudeConfigs.chainName(forConfigDirectory: "/Users/me/.claude-work"), "statusline-chain-claude-work")
+        XCTAssertEqual(ClaudeConfigs.chainName(forConfigDirectory: "/Users/me/.claude-work/"), "statusline-chain-claude-work")
+        XCTAssertEqual(ClaudeConfigs.command(for: URL(fileURLWithPath: "/Users/me/.claude-work")), "CLAUDE_CONFIG_DIR=~/.claude-work claude")
+    }
+}
+
 /// Sessions that end, or are interrupted, without saying so.
 final class UnannouncedEndTests: XCTestCase {
     @MainActor
@@ -568,6 +640,7 @@ final class UnannouncedEndTests: XCTestCase {
         for id in ["a", "b"] { center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": id, "prompt": "go"]) }
         for id in ["b", "a"] { center.simulate(["hook_event_name": "Stop", "session_id": id]) }
         XCTAssertEqual(center.sessions.map(\.id), ["claude:a", "claude:b"])
+        center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "b", "prompt": "more"])
         center.simulate(["hook_event_name": "Stop", "session_id": "b"])
         XCTAssertEqual(center.sessions.map(\.id), ["claude:b", "claude:a"])
     }
@@ -599,6 +672,42 @@ final class UnannouncedEndTests: XCTestCase {
 
     private final class ReplyBox: @unchecked Sendable {
         var replies: [AgentReply] = []
+    }
+}
+
+final class KioskTests: XCTestCase {
+    /// macOS raises an exception it's impossible to catch for a set of presentation options it
+    /// doesn't accept, so the set is checked by the rules it has to follow.
+    @MainActor
+    func testTheKioskOptionsAreASetMacOSAccepts() {
+        let options = Kiosk.testOptions
+        XCTAssertTrue(options.contains(.hideDock), "every disable option needs the Dock hidden")
+        XCTAssertFalse(options.contains(.autoHideDock), "hidden and auto-hidden can't go together")
+        XCTAssertTrue(options.isSuperset(of: [.disableProcessSwitching, .disableForceQuit, .disableSessionTermination]))
+    }
+}
+
+final class InputBlockerTests: XCTestCase {
+    private func key(_ code: Int, _ flags: CGEventFlags = []) throws -> CGEvent {
+        let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true))
+        event.flags = flags
+        return event
+    }
+
+    func testThePasswordFieldGetsTypingButNotWaysOut() throws {
+        XCTAssertFalse(InputBlocker.leavesStandBy(try key(kVK_ANSI_P)))
+        XCTAssertFalse(InputBlocker.leavesStandBy(try key(kVK_ANSI_P, .maskShift)))
+        XCTAssertFalse(InputBlocker.leavesStandBy(try key(kVK_ANSI_V, .maskCommand)), "pasting")
+        XCTAssertTrue(InputBlocker.leavesStandBy(try key(kVK_Tab, .maskCommand)))
+        XCTAssertTrue(InputBlocker.leavesStandBy(try key(kVK_Space, .maskCommand)))
+        XCTAssertTrue(InputBlocker.leavesStandBy(try key(kVK_ANSI_Q, .maskCommand)))
+        XCTAssertTrue(InputBlocker.leavesStandBy(try key(kVK_RightArrow, .maskControl)), "the next Space")
+        XCTAssertTrue(InputBlocker.leavesStandBy(try key(kVK_F3)), "Mission Control")
+    }
+
+    func testAWrongPasswordIsRefused() {
+        XCTAssertFalse(StandByController.isPassword("definitely-not-it-\(UUID())", of: NSUserName()))
+        XCTAssertFalse(StandByController.isPassword("x", of: "no-such-user-\(UUID())"))
     }
 }
 

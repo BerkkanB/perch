@@ -92,9 +92,18 @@ func exchange(_ message: [String: Any], waitSeconds: Int) -> Data? {
     return reply
 }
 
+/// Each configuration folder keeps its own status line; the same names as `ClaudeConfigs.chainName`.
+func chainName(forConfigDirectory path: String?) -> String {
+    guard let path, !path.isEmpty else { return "statusline-chain" }
+    let name = (path as NSString).lastPathComponent
+    guard name != ".claude" else { return "statusline-chain" }
+    let suffix = name.hasPrefix(".") ? String(name.dropFirst()) : name
+    return "statusline-chain-" + suffix.replacingOccurrences(of: "/", with: "-")
+}
+
 /// The status line Claude Code shows: the user's own, if Perch replaced one, else a short default.
 func statusLine(from payload: [String: Any]?) -> String {
-    let chain = "\(home)/.perch/statusline-chain"
+    let chain = "\(home)/.perch/\(chainName(forConfigDirectory: ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]))"
     if let command = try? String(contentsOfFile: chain, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
        !command.isEmpty {
         let process = Process()

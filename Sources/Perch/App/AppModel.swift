@@ -73,7 +73,19 @@ final class AppModel {
         }
     }
 
+    /// StandBy may stop keys and gestures (Accessibility). macOS doesn't announce changes, so
+    /// it's read again whenever the notch opens or the setup asks.
+    var inputBlockingAllowed = InputBlocker.isAllowed
+
+    /// What's left to set up: Claude Code connected, and for StandBy's Touch ID lock, the
+    /// keyboard. The notch offers it until it's done or put off.
+    var needsSetup: Bool {
+        guard !prefs.setupPutOff else { return false }
+        return !agents.claude.isConnected || (prefs.standbyRequiresAuth && !inputBlockingAllowed)
+    }
+
     func refreshAll() {
+        inputBlockingAllowed = InputBlocker.isAllowed
         access.refresh()
         loginItem.refresh()
         system.update()

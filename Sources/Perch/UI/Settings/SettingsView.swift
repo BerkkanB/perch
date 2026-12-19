@@ -142,17 +142,8 @@ struct AgentSettings: View {
 
         SettingsPage(tab: .agents) {
             Section {
-                LabeledContent {
-                    if claude.isConnected {
-                        Button("Disconnect") { claude.disconnect() }
-                    } else {
-                        Button("Connect") { claude.connect() }
-                    }
-                } label: {
-                    Text("Claude Code")
-                    Text(claude.isConnected
-                         ? "Connected. Sessions, approvals and usage show in the notch."
-                         : "Not connected.")
+                ForEach(claude.folders, id: \.self) { folder in
+                    ClaudeFolderRow(folder: folder, showsFolder: claude.folders.count > 1)
                 }
                 if let error = claude.lastError {
                     Text(error).font(.callout).foregroundStyle(Palette.danger)
@@ -163,7 +154,7 @@ struct AgentSettings: View {
             } header: {
                 Text("Coding Agents")
             } footer: {
-                Text("Connecting adds hooks and a status line to ~/.claude/settings.json; the previous file is kept in ~/.perch/backups. Sessions started afterwards show up in Perch.")
+                Text("Connecting adds hooks and a status line to that folder's settings.json; the previous file is kept in ~/.perch/backups. Sessions started afterwards show up in Perch. Each folder is a separate Claude Code setup, such as a second account run with CLAUDE_CONFIG_DIR.")
             }
 
             Section {
@@ -192,6 +183,29 @@ struct AgentSettings: View {
     }
 }
 
+/// One Claude Code setup, with a switch to connect it.
+private struct ClaudeFolderRow: View {
+    @Environment(AppModel.self) private var app
+    let folder: URL
+    let showsFolder: Bool
+
+    var body: some View {
+        let claude = app.agents.claude
+        let isConnected = claude.isConnected(folder)
+        LabeledContent {
+            Button(isConnected ? "Disconnect" : "Connect") {
+                if isConnected { claude.disconnect(folder) } else { claude.connect(folder) }
+                app.agents.claudeConnectionChanged()
+            }
+        } label: {
+            Text(showsFolder ? "Claude Code · \(ClaudeConfigs.command(for: folder))" : "Claude Code")
+            Text(isConnected
+                 ? "Connected. Sessions, approvals and usage show in the notch."
+                 : showsFolder ? "Not connected. Settings in \(ClaudeConfigs.displayName(of: folder))." : "Not connected.")
+        }
+    }
+}
+
 // MARK: StandBy
 
 struct StandBySettings: View {
@@ -210,6 +224,9 @@ struct StandBySettings: View {
                     Text("Ask for Touch ID or password to close")
                     Text("Also blocks switching apps and answering agents until it's closed.")
                 }
+                if prefs.standbyRequiresAuth {
+                    BlockInputRow()
+                }
                 Picker(selection: $prefs.standbyLockAfterMinutes) {
                     Text("Never").tag(0)
                     ForEach([5, 10, 15, 30, 60], id: \.self) { Text("\($0) minutes").tag($0) }
@@ -223,7 +240,33 @@ struct StandBySettings: View {
             } header: {
                 Text("StandBy")
             } footer: {
-                Text("A full-screen clock with your agents, Stay Awake and battery. It keeps the display on, so macOS won't lock by itself while it shows; it's a privacy screen, not a replacement for the macOS lock.")
+                Text("A full-screen clock with your agents, Stay Awake and battery. It keeps the display on, so macOS won't lock by itself while it shows; it's a privacy screen, not a replacement for the macOS lock. With Touch ID on it blocks app switching, Force Quit, and the Spotlight and Mission Control shortcuts until it's closed. Siri still answers when you call it, and quitting Perch from Terminal over SSH closes StandBy: lock the Mac (⌃⌘Q) when you leave it; agents keep running.")
+            }
+        }
+    }
+}
+
+/// Whether StandBy can stop keys and gestures, which needs Accessibility access. macOS doesn't
+/// say when that changes, so it's checked every couple of seconds while this shows.
+private struct BlockInputRow: View {
+    @State private var isAllowed = InputBlocker.isAllowed
+
+    var body: some View {
+        LabeledContent {
+            if isAllowed {
+                Label("Allowed", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            } else {
+                Button("Allow…") { InputBlocker.askForAccess() }
+            }
+        } label: {
+            Text("Block keys and trackpad gestures")
+            Text("Stops them before macOS sees them while StandBy is locked. Needs Accessibility access.")
+        }
+        .task {
+            while !Task.isCancelled {
+                isAllowed = InputBlocker.isAllowed
+                try? await Task.sleep(for: .seconds(2))
             }
         }
     }

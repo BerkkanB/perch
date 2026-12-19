@@ -27,6 +27,8 @@ final class Preferences {
     var standbyRequiresAuth: Bool { didSet { save(standbyRequiresAuth, .standbyRequiresAuth) } }
     /// Minutes after which StandBy lets macOS's real lock take over; 0 means never.
     var standbyLockAfterMinutes: Int { didSet { save(standbyLockAfterMinutes, .standbyLockAfterMinutes) } }
+    /// "Not now" on the setup the notch offers until Claude Code is connected.
+    var setupPutOff: Bool { didSet { save(setupPutOff, .setupPutOff) } }
 
     // Coding agents
     var agentApprovalsInNotch: Bool { didSet { save(agentApprovalsInNotch, .agentApprovalsInNotch) } }
@@ -114,6 +116,7 @@ final class Preferences {
         standbyIdleMinutes = defaults.integer(forKey: Key.standbyIdleMinutes.rawValue)
         standbyRequiresAuth = defaults.bool(forKey: Key.standbyRequiresAuth.rawValue)
         standbyLockAfterMinutes = defaults.integer(forKey: Key.standbyLockAfterMinutes.rawValue)
+        setupPutOff = defaults.bool(forKey: Key.setupPutOff.rawValue)
         agentShowsFinished = defaults.bool(forKey: Key.agentShowsFinished.rawValue)
         agentAskSound = defaults.string(forKey: Key.agentAskSound.rawValue) ?? ""
         agentDoneSound = defaults.string(forKey: Key.agentDoneSound.rawValue) ?? ""
@@ -156,6 +159,7 @@ final class Preferences {
         case dataDailyLimitMB, dataAppLimitMB
         case standbyIdleMinutes, standbyRequiresAuth, standbyLockAfterMinutes
         case hasLaunchedBefore, asksPasswordEveryTime, installedRuleDigest, shortcuts
+        case setupPutOff
     }
 
     private func save(_ value: Any?, _ key: Key) {

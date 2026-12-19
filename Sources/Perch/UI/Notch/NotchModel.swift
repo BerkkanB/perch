@@ -129,7 +129,7 @@ final class NotchModel {
         if app.agents.openingApproval != nil { return .expanded }
         if isExpanded { return .expanded }
         if app.prefs.notchShowsHUD, app.hud.current != nil { return .hud }
-        if geometry.hasNotch, glanceSession != nil || (app.prefs.notchShowsBadge && badgeModule != nil) { return .badge }
+        if geometry.hasNotch, glanceSession != nil || showsSetupBadge || (app.prefs.notchShowsBadge && badgeModule != nil) { return .badge }
         return .idle
     }
 
@@ -138,9 +138,20 @@ final class NotchModel {
     var glanceSession: AgentSession? {
         guard app.prefs.notchShowsAgentActivity else { return nil }
         let active = app.agents.activeSessions
+        // What just happened, for a few seconds, even a session that just finished.
+        if let id = app.agents.spotlightID,
+           let session = active.first(where: { $0.id == id }) ?? app.agents.sessions.first(where: { $0.id == id }) {
+            return session
+        }
         guard !active.isEmpty else { return nil }
-        if let waiting = active.first(where: { $0.shownState == .waiting }) { return waiting }
+        // Then the one that asked last.
+        if let waiting = active.filter({ $0.shownState == .waiting }).max(by: { $0.orderedAt < $1.orderedAt }) { return waiting }
         return active[glanceRotation % active.count]
+    }
+
+    /// The collapsed notch asks you to finish setting Perch up, while no agent has anything to show.
+    var showsSetupBadge: Bool {
+        app.needsSetup && glanceSession == nil
     }
 
     /// The session the collapsed notch shows, when `offset` points right of its middle: anywhere on
@@ -205,6 +216,7 @@ final class NotchModel {
             let wing = hasMuchToSay ? Self.planWing : Self.agentWing
             return wing + Self.othersRoom(otherActiveSessions)
         }
+        if showsSetupBadge { return Self.agentWing }
         if badgeModule?.timer?.isRunning == true { return 58 }
         return isRunningHot ? 50 : 32
     }
@@ -353,7 +365,13 @@ final class NotchModel {
             return geometry.notchHeight + List.requestTop + List.sessionCardHeight(for: session, listWidth: listWidth) + List.bottom
         }
         return geometry.notchHeight + List.statsTop + List.statsHeight + List.statsGap
-            + sessionsHeight + controlsHeight + readingsHeight + List.bottom
+            + setupHeight + sessionsHeight + controlsHeight + readingsHeight + List.bottom
+    }
+
+    /// The setup card, divider included, while there's something to set up.
+    var setupHeight: CGFloat {
+        guard app.needsSetup else { return 0 }
+        return SetupSection.height(app: app) + List.sectionDivider
     }
 
     /// The main switch's line plus the tiles (the other switches, StandBy and Sleep).

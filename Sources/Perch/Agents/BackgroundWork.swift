@@ -365,10 +365,11 @@ enum RunningSessions {
         var appSessionID: String?
     }
 
-    static let directory = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/sessions")
+    /// Every configuration folder's, for sessions run with another `CLAUDE_CONFIG_DIR` too.
+    static var directories: [URL] { ClaudeConfigs.all().map { $0.appendingPathComponent("sessions") } }
 
-    static func read(from directory: URL = directory) -> [Entry] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+    static func read(from directories: [URL] = directories) -> [Entry] {
+        let files = directories.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
         return files.filter { $0.pathExtension == "json" }.compactMap { file in
             guard let data = try? Data(contentsOf: file), let entry = entry(data),
                   isRunning(entry.pid, since: entry.startedAt) else { return nil }

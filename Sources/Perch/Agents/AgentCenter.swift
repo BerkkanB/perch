@@ -7,8 +7,7 @@ import OSLog
 @MainActor
 @Observable
 final class AgentCenter {
-    /// Waiting for you first, then the other active ones in start order, so rows don't jump around
-    /// while several agents work; then those at rest, the last used first.
+    /// Waiting for you first, then the rest, the latest event first (see `orderedAt`).
     private(set) var sessions: [AgentSession] = []
     private var oldSessionIDs: Set<String> = []
     /// "+5 more" was clicked.
@@ -103,6 +102,34 @@ final class AgentCenter {
         let active = sessions.filter { $0.shownState == .working || $0.shownState == .waiting }
         guard active.isEmpty else { return active }
         return sessions.filter { $0.shownState == .background }
+    }
+
+    /// The session whose state just changed (it asks, finishes, starts work): the collapsed notch
+    /// shows it for `spotlightSeconds`, whatever else waits, then goes back to the rest. A
+    /// finished one is gone from the notch after that.
+    private(set) var spotlightID: String?
+    @ObservationIgnored private var spotlightTask: Task<Void, Never>?
+    nonisolated static let spotlightSeconds: Double = 8
+
+    private func spotlight(_ sessionID: String) {
+        spotlightID = sessionID
+        spotlightTask?.cancel()
+        spotlightTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.spotlightSeconds))
+            guard !Task.isCancelled, self?.spotlightID == sessionID else { return }
+            self?.spotlightID = nil
+        }
+    }
+
+    /// Where the connected setups list their running sessions. One that isn't connected sends no
+    /// events, so its sessions would sit there unchanging.
+    private var connectedSessionFolders: [URL] {
+        claude.folders.filter(claude.isConnected).map { $0.appendingPathComponent("sessions") }
+    }
+
+    /// A Claude Code setup was connected or disconnected: pick up the sessions already running.
+    func claudeConnectionChanged() {
+        if claude.isConnected, server != nil { findRunningSessions() }
     }
 
     // MARK: Lifecycle
@@ -302,6 +329,7 @@ final class AgentCenter {
         if let pid = environment["agent_pid"].flatMap(Int32.init) { session.processID = pid }
         session.updatedAt = .now
         let wasWaiting = session.shownState == .waiting
+        let stateBefore = sessions.first { $0.id == id }?.shownState
 
         /// The subagent this event is about or from; nil for the main conversation.
         let agentID = (event["agent_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -435,6 +463,8 @@ final class AgentCenter {
         // Still waiting for you, whatever its other agents did.
         if session.approval != nil { session.state = .waiting }
         if session.shownState == .waiting, !wasWaiting, !prefs.agentAskSound.isEmpty { playSound(prefs.agentAskSound) }
+        session.orderedAt = Self.orderedAt(after: session.orderedAt, stateChanged: session.shownState != stateBefore)
+        if session.shownState != stateBefore { spotlight(id) }
 
         if let index = sessions.firstIndex(where: { $0.id == id }) {
             sessions[index] = session
@@ -458,12 +488,13 @@ final class AgentCenter {
 
     /// Adds the sessions that were already running, which may be quiet for a long time.
     private func findRunningSessions() {
-        for entry in RunningSessions.read() where !sessions.contains(where: { $0.id == "claude:\(entry.id)" }) {
+        for entry in RunningSessions.read(from: connectedSessionFolders) where !sessions.contains(where: { $0.id == "claude:\(entry.id)" }) {
             var session = AgentSession(
                 id: "claude:\(entry.id)", agent: .claude, cwd: entry.cwd,
                 state: entry.isBusy ? .working : .idle, startedAt: entry.startedAt, updatedAt: entry.activeAt
             )
             session.title = entry.title
+            session.orderedAt = entry.activeAt
             session.processID = entry.pid
             session.appSessionID = entry.appSessionID
             session.isTurnOver = !entry.isBusy
@@ -494,7 +525,7 @@ final class AgentCenter {
     /// Takes over what Claude Code says about its sessions: their names, and that one is idle after
     /// all. A turn you interrupt ends without an event.
     private func readSessionFiles() {
-        let entries = Dictionary(RunningSessions.read().map { ("claude:\($0.id)", $0) }, uniquingKeysWith: { $1 })
+        let entries = Dictionary(RunningSessions.read(from: connectedSessionFolders).map { ("claude:\($0.id)", $0) }, uniquingKeysWith: { $1 })
         for index in sessions.indices {
             guard let entry = entries[sessions[index].id] else { continue }
             if let title = entry.title, title != sessions[index].title { sessions[index].title = title }
@@ -511,6 +542,7 @@ final class AgentCenter {
         sessions[index].state = .idle
         sessions[index].isTurnOver = true
         sessions[index].plan = nil
+        sessions[index].orderedAt = .now
     }
 
     private func watchBackground() {
@@ -602,20 +634,21 @@ final class AgentCenter {
         sort()
     }
 
+    /// Sessions move up at most this often while they only carry on.
+    nonisolated static let reorderAfter: TimeInterval = 10
+
+    /// A session's new place in the list after an event: now when its state changed (it asks you
+    /// something, finishes, stops), else now only if its last place is `reorderAfter` old.
+    nonisolated static func orderedAt(after previous: Date, stateChanged: Bool, now: Date = .now) -> Date {
+        stateChanged || now.timeIntervalSince(previous) >= reorderAfter ? now : previous
+    }
+
+    /// Those waiting for you first, then the rest; the latest event first within each.
     private func sort() {
-        func rank(_ session: AgentSession) -> Int {
-            if session.approval != nil { return 0 }
-            switch session.shownState {
-            case .waiting: return 1
-            case .working: return 2
-            case .background: return 3
-            case .done, .idle: return 4
-            }
-        }
         let sorted = sessions.sorted {
-            if rank($0) != rank($1) { return rank($0) < rank($1) }
-            // Those at rest don't move by themselves, so the one you used last can come first.
-            return rank($0) == 4 ? $0.updatedAt > $1.updatedAt : $0.startedAt < $1.startedAt
+            let asks = ($0.shownState == .waiting, $1.shownState == .waiting)
+            if asks.0 != asks.1 { return asks.0 }
+            return $0.orderedAt != $1.orderedAt ? $0.orderedAt > $1.orderedAt : $0.id < $1.id
         }
         if sorted != sessions { sessions = sorted }
         let cutoff = Date.now.addingTimeInterval(-Self.foldAfter)
