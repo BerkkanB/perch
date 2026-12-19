@@ -1,16 +1,20 @@
 import AppKit
 import CoreGraphics
+import Carbon.HIToolbox
 import IOKit.pwr_mgt
 import LocalAuthentication
+import OpenDirectory
 import SwiftUI
 
 /// StandBy: a full-screen status screen (clock, agents, Stay Awake, battery), like StandBy on
 /// iPhone. It opens from a shortcut, the menu, or after the Mac has been idle for a while.
 ///
 /// While it shows, it keeps the display on, so the screen saver and macOS's own lock don't start.
-/// It is a privacy screen, not a real lock: with "Ask for Touch ID" on (the default) closing it
-/// needs Touch ID (a touch of the sensor, with nothing to click first) or the password, and app
-/// switching is blocked meanwhile, but force-quitting Perch gets past it. So after a while (10 minutes by default) it hands over to the real lock by
+/// With "Ask for Touch ID" on (the default) closing it needs Touch ID (a touch of the sensor, with
+/// nothing to click first) or the password, and it holds the Mac like a kiosk meanwhile (see
+/// `Kiosk`): no app switching, Force Quit, Spotlight or Mission Control, and StandBy takes the
+/// front back from anything that gets there. Without Accessibility access it can't swallow the
+/// keyboard as a lock screen does, and force-quitting Perch still gets past it. After a while (10 minutes by default) it hands over to the real lock by
 /// turning the display off, and it closes itself whenever macOS locks or the Mac sleeps, so you
 /// never have to unlock twice.
 @MainActor
@@ -20,9 +24,13 @@ final class StandByController {
     private var keyMonitor: Any?
     private var idleTimer: Timer?
     private var assertionID = IOPMAssertionID(0)
+    /// The password field shows.
     private var isAuthenticating = false
-    private var authContext: LAContext?
+    private var passwordTimeout: Task<Void, Never>?
     private var touchTask: Task<Void, Never>?
+    private let kiosk = Kiosk()
+    private let inputBlocker = InputBlocker()
+    private var activationObserver: NSObjectProtocol?
     /// The app you were in when StandBy opened, which gets the keyboard back.
     private var appBefore: NSRunningApplication?
     private var handoverTask: Task<Void, Never>?
@@ -30,6 +38,9 @@ final class StandByController {
     /// The content's entrance and exit, new for each time StandBy opens.
     private var presentation = StandByPresentation()
     private(set) var isShown = false
+    /// When it last closed. A touch of the Touch ID sensor isn't input macOS counts, so right after
+    /// closing that way the Mac still looks idle.
+    private var closedAt = Date.distantPast
 
     init(app: AppModel) {
         self.app = app
@@ -100,10 +111,13 @@ final class StandByController {
         app.closeTransientUI()
         app.isStandByShown = true
         appBefore = NSWorkspace.shared.frontmostApplication
-        takeFocus()
-        NSApp.presentationOptions = requiresAuth
-            ? [.hideDock, .hideMenuBar, .disableProcessSwitching, .disableHideApplication, .disableAppleMenu]
-            : [.hideDock, .hideMenuBar]
+        if requiresAuth {
+            kiosk.engage()
+            holdTheFront()
+        } else {
+            takeFocus()
+            NSApp.presentationOptions = [.hideDock, .hideMenuBar]
+        }
         NSCursor.setHiddenUntilMouseMoves(true)
 
         NSAnimationContext.runAnimationGroup { context in
@@ -120,13 +134,57 @@ final class StandByController {
             &assertionID
         )
 
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] _ in
-            MainActor.assumeIsolated { self?.requestDismiss() }
-            return nil
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let keyCode = event.keyCode
+            return MainActor.assumeIsolated { self?.keyPassesOn(keyCode) ?? false } ? event : nil
         }
 
         scheduleHandover(after: app.prefs.standbyLockAfterMinutes)
-        if requiresAuth { listenForTouch() }
+        if requiresAuth {
+            listenForTouch()
+            // With Accessibility access, keys and gestures stop before macOS sees them.
+            inputBlocker.start(onKey: { [weak self] in self?.requestDismiss() })
+        }
+    }
+
+    /// While the password field shows, keys go to it (Escape puts it away); otherwise a key
+    /// closes StandBy, or asks for Touch ID or the password, and goes nowhere.
+    private func keyPassesOn(_ keyCode: UInt16) -> Bool {
+        guard isAuthenticating else {
+            requestDismiss()
+            return false
+        }
+        if keyCode == UInt16(kVK_Escape) {
+            cancelPassword()
+            return false
+        }
+        expirePassword()
+        return true
+    }
+
+    // MARK: Holding the front
+
+    /// Takes the front back, kiosk options and all, the moment another app gets there. Those
+    /// options only hold while Perch is the active app.
+    private func holdTheFront() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        activationObserver = workspace.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated {
+                // An app of its own, not the password prompt or the like.
+                guard let self, self.isShown, let app, app != .current, app.activationPolicy == .regular else { return }
+                self.kiosk.reassert()
+                self.takeFocus()
+            }
+        }
+    }
+
+    private func letGoOfTheFront() {
+        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
+        activationObserver = nil
+        kiosk.disengage()
     }
 
     // MARK: Screens
@@ -141,7 +199,8 @@ final class StandByController {
                 presentation: presentation,
                 listensForTouch: screen == main,
                 requiresAuth: requiresAuth,
-                onDismiss: { [weak self] in self?.requestDismiss() }
+                onDismiss: { [weak self] in self?.requestDismiss() },
+                onPassword: { [weak self] in self?.submitPassword($0) }
             )
             .environment(app)
             window.contentView = NSHostingView(rootView: view)
@@ -155,14 +214,13 @@ final class StandByController {
         let old = windows
         windows = makeWindows(requiresAuth: app.prefs.standbyRequiresAuth)
         for window in windows {
-            if isAuthenticating { window.level = .normal }
             window.orderFrontRegardless()
         }
         old.forEach { $0.orderOut(nil) }
         // The sensor's view went with its window; `listenForTouch` starts over.
         presentation.touchID?.invalidate()
         presentation.touchID = nil
-        if !isAuthenticating { takeFocus() }
+        takeFocus()
     }
 
     // MARK: Touch ID without a dialog
@@ -190,7 +248,8 @@ final class StandByController {
             var quickFailures = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled, let self, self.isShown, !self.isAuthenticating else { return }
+                // It goes on listening while the password field shows.
+                guard !Task.isCancelled, let self, self.isShown else { return }
                 guard self.canListenForTouch else {
                     // It stopped listening when it lost focus; start afresh once it's back.
                     self.presentation.touchID?.invalidate()
@@ -256,27 +315,65 @@ final class StandByController {
             return
         }
 
+        // The password is asked inside StandBy: the system's dialog would need StandBy to step
+        // down, and anything could be clicked meanwhile.
         isAuthenticating = true
-        stopListeningForTouch()
-        // The system's Touch ID / password prompt has to appear above StandBy.
-        windows.forEach { $0.level = .normal }
-        let context = LAContext()
-        authContext = context
-        context.localizedCancelTitle = "Keep StandBy"
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "close StandBy") { success, _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isShown else { return }
-                self.isAuthenticating = false
-                self.authContext = nil
-                if success {
-                    self.hide()
-                } else {
-                    self.windows.forEach { $0.level = .screenSaver }
-                    self.takeFocus()
-                    self.listenForTouch()
-                }
+        inputBlocker.passesTyping = true
+        presentation.asksPassword = true
+        takeFocus()
+        expirePassword()
+    }
+
+    /// Puts the password field away after half a minute without a key.
+    private func expirePassword() {
+        passwordTimeout?.cancel()
+        passwordTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled else { return }
+            self?.cancelPassword()
+        }
+    }
+
+    #if DEBUG
+    func cancelPasswordForCheck() { cancelPassword() }
+    var isBlockingInput: Bool { inputBlocker.isRunning }
+    #endif
+
+    private func cancelPassword() {
+        guard isAuthenticating, !presentation.isCheckingPassword else { return }
+        passwordTimeout?.cancel()
+        isAuthenticating = false
+        inputBlocker.passesTyping = false
+        presentation.asksPassword = false
+    }
+
+    /// Checks the password with Open Directory, the way the login window does. Each wrong one
+    /// waits a little longer before the next try.
+    private func submitPassword(_ password: String) {
+        guard isAuthenticating, !presentation.isCheckingPassword else { return }
+        passwordTimeout?.cancel()
+        presentation.isCheckingPassword = true
+        let user = NSUserName()
+        let wrongSoFar = presentation.wrongPasswords
+        Task { [weak self] in
+            let isRight = await Task.detached { Self.isPassword(password, of: user) }.value
+            if !isRight { try? await Task.sleep(for: .seconds(min(1 + wrongSoFar, 10))) }
+            guard let self, self.isShown else { return }
+            self.presentation.isCheckingPassword = false
+            if isRight {
+                self.hide()
+            } else {
+                self.presentation.wrongPasswords += 1
+                self.expirePassword()
             }
         }
+    }
+
+    nonisolated static func isPassword(_ password: String, of user: String) -> Bool {
+        guard let node = try? ODNode(session: ODSession.default(), type: ODNodeType(kODNodeTypeAuthentication)),
+              let record = try? node.record(withRecordType: kODRecordTypeUsers, name: user, attributes: nil)
+        else { return false }
+        return (try? record.verifyPassword(password)) != nil
     }
 
     /// The content zooms toward you and fades, then the black lifts. `animated: false` closes at
@@ -284,15 +381,18 @@ final class StandByController {
     func hide(animated: Bool = true) {
         guard isShown else { return }
         isShown = false
+        closedAt = .now
         app.isStandByShown = false
         handoverTask?.cancel()
         stopListeningForTouch()
-        authContext?.invalidate()
-        authContext = nil
+        inputBlocker.stop()
+        passwordTimeout?.cancel()
         isAuthenticating = false
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         releaseDisplayAssertion()
+        // Before the app you were in comes back, which would take the front.
+        letGoOfTheFront()
 
         if let app = appBefore, app != .current, NSApp.isActive {
             NSApp.yieldActivation(to: app)
@@ -345,9 +445,16 @@ final class StandByController {
         idleTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.isShown, !UserSession.isScreenLocked, !self.app.power.isLidClosed else { return }
-                if Self.idleSeconds >= TimeInterval(minutes * 60) { self.show(fromIdle: true) }
+                if Self.opensWhenIdle(idle: Self.idleSeconds, sinceClosed: Date.now.timeIntervalSince(self.closedAt), minutes: minutes) {
+                    self.show(fromIdle: true)
+                }
             }
         }
+    }
+
+    /// Idle for `minutes`, counting from when StandBy last closed at the latest.
+    nonisolated static func opensWhenIdle(idle: TimeInterval, sinceClosed: TimeInterval, minutes: Int) -> Bool {
+        min(idle, sinceClosed) >= TimeInterval(minutes * 60)
     }
 
     /// Seconds since the last keyboard, mouse or trackpad input.
@@ -359,13 +466,20 @@ final class StandByController {
 
 /// A borderless black window covering one screen, above everything else.
 final class StandByWindow: NSWindow {
+    /// The level of the windows that shield the screen when it's captured: above the Dock, menus,
+    /// screen savers and every app's windows.
+    static let shieldLevel = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
+
     init(screen: NSScreen) {
         super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        level = .screenSaver
+        level = Self.shieldLevel
         backgroundColor = .black
         isOpaque = true
         hasShadow = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        // On every Space, and with every app, full-screen ones included.
+        var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        if #available(macOS 15, *) { behavior.insert(.canJoinAllApplications) }
+        collectionBehavior = behavior
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         animationBehavior = .none

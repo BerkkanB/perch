@@ -19,6 +19,11 @@ final class StandByPresentation {
     var delay: Double = 0.15
     /// Listening for a touch of the Touch ID sensor; nil when it isn't.
     var touchID: LAContext?
+    /// The password field shows, inside StandBy, so nothing ever has to come above it.
+    var asksPassword = false
+    var isCheckingPassword = false
+    /// Wrong passwords so far, to shake the field.
+    var wrongPasswords = 0
 }
 
 /// StandBy's screen: a large clock and the date with a line of readings on the left, the coding
@@ -30,6 +35,7 @@ struct StandByView: View {
     let listensForTouch: Bool
     let requiresAuth: Bool
     let onDismiss: () -> Void
+    var onPassword: (String) -> Void = { _ in }
 
     @State private var showsHint = false
     @State private var hintTask: Task<Void, Never>?
@@ -67,17 +73,23 @@ struct StandByView: View {
                         .accessibilityHidden(true)
                 }
 
+                if listensForTouch, presentation.asksPassword {
+                    PasswordPanel(presentation: presentation, onSubmit: onPassword)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+
                 VStack {
                     Spacer()
                     Text(hint)
                         .font(.system(size: 13))
                         .foregroundStyle(Ink.tertiary)
-                        .opacity(showsHint && presentation.phase == .shown ? 1 : 0)
+                        .opacity(showsHint && presentation.phase == .shown && !presentation.asksPassword ? 1 : 0)
                         .padding(.bottom, 40)
                 }
                 .allowsHitTesting(false)
             }
         }
+        .animation(.easeOut(duration: 0.2), value: presentation.asksPassword)
         .environment(\.colorScheme, .dark)
         .environment(\.agentsInteractive, !requiresAuth)
         .onContinuousHover { _ in revealHint() }
@@ -89,6 +101,64 @@ struct StandByView: View {
             ? "Click or press a key, then use Touch ID or your password to close"
             : "Touch the Touch ID sensor to close, or press a key to use your password"
     }
+}
+
+/// Your Mac password, asked inside StandBy. Touch ID keeps listening while it shows; Escape or
+/// half a minute untouched puts it away.
+private struct PasswordPanel: View {
+    let presentation: StandByPresentation
+    let onSubmit: (String) -> Void
+
+    @State private var password = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: presentation.touchID == nil ? "lock.fill" : "touchid")
+                .font(.system(size: 30, weight: .light))
+                .foregroundStyle(Ink.secondary)
+            Text(presentation.touchID == nil ? "Enter your password to close StandBy" : "Touch ID or your password to close StandBy")
+                .font(.system(size: 14))
+                .foregroundStyle(Ink.secondary)
+            SecureField("Password", text: $password)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .frame(width: 260)
+                .background(.white.opacity(0.1), in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.15)))
+                .focused($isFocused)
+                .disabled(presentation.isCheckingPassword)
+                .onSubmit {
+                    guard !password.isEmpty else { return }
+                    onSubmit(password)
+                }
+                .modifier(Shake(animatableData: CGFloat(presentation.wrongPasswords)))
+                .animation(.linear(duration: 0.4), value: presentation.wrongPasswords)
+        }
+        .padding(28)
+        .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.08)))
+        .onAppear { isFocused = true }
+        .onChange(of: presentation.wrongPasswords) {
+            password = ""
+            isFocused = true
+        }
+        .onChange(of: presentation.isCheckingPassword) { isFocused = !presentation.isCheckingPassword }
+    }
+}
+
+/// Shakes sideways each time the count of wrong passwords goes up.
+private struct Shake: GeometryEffect {
+    var animatableData: CGFloat
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 8 * sin(animatableData * .pi * 6), y: 0))
+    }
+}
+
+extension StandByView {
 
     private var clock: some View {
         VStack(alignment: .leading, spacing: 10) {
