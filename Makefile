@@ -1,6 +1,6 @@
 APP := build/Perch.app
 
-.PHONY: build debug run install uninstall icon test clean
+.PHONY: build debug run install uninstall icon test clean dmg
 
 build:
 	@./scripts/build-app.sh
@@ -29,6 +29,10 @@ icon:
 
 test:
 	@swift test
+
+# What a release ships; pushing a tag like v1.2.0 builds it on GitHub (.github/workflows/release.yml).
+dmg: build
+	@./scripts/make-dmg.sh
 
 clean:
 	@rm -rf .build build

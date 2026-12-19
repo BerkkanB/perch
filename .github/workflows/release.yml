@@ -1,0 +1,37 @@
+# Pushing a tag like v1.2.0 builds Perch and publishes Perch-1.2.0.dmg on a GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Test
+        run: swift test
+
+      - name: Build
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          VERSION="$VERSION" ./scripts/build-app.sh
+          ./scripts/make-dmg.sh "$VERSION"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "build/Perch-$VERSION.dmg" \
+            --title "Perch $VERSION" --generate-notes \
+            --notes "Not notarized: open Perch once, then press Open Anyway in System Settings > Privacy & Security."
