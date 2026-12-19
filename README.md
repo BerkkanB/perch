@@ -17,7 +17,11 @@ display from dimming (like `caffeinate -d`).
 
 ## Install
 
-There is no prebuilt download yet; Perch is built from source on your Mac. You need:
+Download `Perch-<version>.dmg` from [Releases](https://github.com/BerkkanB/perch/releases) and
+drag Perch to Applications. It isn't notarized, so macOS stops it the first time: open it once,
+then press **Open Anyway** in System Settings → Privacy & Security.
+
+Or build it from source. You need:
 
 - macOS 14 (Sonoma) or later
 - Xcode 15.3 or later, or just the Command Line Tools (`xcode-select --install`).
@@ -129,10 +133,14 @@ Perch can follow your Claude Code sessions in the notch, like the Dynamic Island
   <img src="docs/images/notch-question.png" width="380" alt="Two of Claude's questions in the notch, one with radio buttons and one with checkboxes">
 </p>
 
-Turn it on in **Settings → Agents → Connect**. That adds hooks and a status line to
-`~/.claude/settings.json` (your previous file is kept in `~/.perch/backups`, and any status line
-you had keeps working). Sessions started after connecting show up. **Disconnect** removes only
-Perch's entries.
+Until it's connected the notch says **Connect Claude Code**; open it and press **Connect** (or
+use **Settings → Agents**). That adds hooks and a status line to `~/.claude/settings.json` (your
+previous file is kept in `~/.perch/backups`, and any status line you had keeps working). Sessions
+started after connecting show up. **Disconnect** removes only Perch's entries.
+
+If you run more than one Claude Code setup, such as a second account with
+`CLAUDE_CONFIG_DIR=~/.claude-work claude`, each `~/.claude-*` folder is listed on its own: connect
+the ones you want in the notch.
 
 How it works: Claude Code runs `~/.perch/bin/perch-hook` for each event; the helper forwards it
 to Perch over a Unix socket in `~/.perch` that only your user can open. If Perch isn't running,
@@ -157,9 +165,16 @@ you as the desktop comes back. When macOS locks or the Mac sleeps it closes at o
 Reduce Motion on it only cross-fades.
 
 Closing it takes a touch of the Touch ID sensor by default, with nothing to click first; click or
-press a key to use your password instead. Until then app switching is
-blocked and agent approvals can't be answered from it. It's a privacy screen, not a replacement
-for the macOS lock: keep "Require password … Immediately" on in System Settings → Lock Screen.
+press a key to type your password instead, in a field inside StandBy, so it never has to step
+aside for a system dialog. Until then agent approvals can't be answered from it, and it holds
+the Mac as a kiosk: no app switching, Force Quit, logging out, or Spotlight and Mission Control
+shortcuts, and it takes the front back from any app that gets there. With Accessibility access
+(Settings → StandBy) it also stops keys and trackpad gesture events before macOS sees them.
+
+It's still not a lock. Without Accessibility access a trackpad swipe opens Mission Control over
+it, and with it that swipe hasn't been confirmed to be blocked. Siri still answers when you call it by voice, and anything that quits
+Perch (`kill` over SSH, a crash) takes StandBy with it. When you walk away, lock the Mac
+(⌃⌘Q): agents keep running behind the lock, and Stay Awake keeps the Mac from sleeping.
 
 ## Adding a switch
 

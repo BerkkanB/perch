@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 /// Debug-only launch flags for checking the real UI:
 ///   --demo-notch idle|badge|hud|expanded   pins the notch in that state
@@ -27,6 +28,18 @@ enum DemoMode {
         if arguments.contains("--demo-menu") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { statusItem.showPanel() }
         }
+        if let path = value(after: "--test-fullscreen") {
+            Task {
+                await FullScreenCheck.run(reportTo: path)
+                exit(0)
+            }
+        }
+        if let path = value(after: "--test-standby") {
+            Task {
+                await StandByCheck.run(standby, reportTo: path)
+                exit(0)
+            }
+        }
         if let directory = value(after: "--snapshot") {
             Task {
                 await Snapshotter(directory: directory).run(model: model, notch: notch, statusItem: statusItem, settings: settings, standby: standby)
@@ -54,6 +67,157 @@ enum DemoMode {
 }
 
 #if DEBUG
+/// Puts a window in full screen, as Chrome or Slack would be, and writes down which windows are
+/// under the notch, front to back, and whether the notch's own are on that Space.
+@MainActor
+private enum FullScreenCheck {
+    static func run(reportTo path: String) async {
+        var lines: [String] = []
+        try? await Task.sleep(for: .seconds(1.5))
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 600, height: 400),
+                              styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .seconds(0.5))
+        window.toggleFullScreen(nil)
+        try? await Task.sleep(for: .seconds(3))
+        lines.append("full screen: \(window.styleMask.contains(.fullScreen))")
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main!
+        // The middle of the notch, in the window server's top-left coordinates.
+        let point = CGPoint(x: screen.frame.midX, y: 5)
+        let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        for info in onScreen {
+            guard let bounds = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0).contains(point)
+            else { continue }
+            let mine = (info[kCGWindowOwnerPID as String] as? Int32) == pid
+            lines.append("under the notch: \(info[kCGWindowOwnerName as String] ?? "?")\(mine ? " (Perch)" : "") layer \(info[kCGWindowLayer as String] ?? "?") \(Int(bounds["Width"] ?? 0))x\(Int(bounds["Height"] ?? 0))")
+        }
+        for panel in NSApp.windows where panel is NotchPanel {
+            lines.append("notch panel: visible \(panel.isVisible) on this Space \(panel.isOnActiveSpace) ignores mouse \(panel.ignoresMouseEvents) level \(panel.level.rawValue) frame \(panel.frame)")
+        }
+        window.toggleFullScreen(nil)
+        try? await Task.sleep(for: .seconds(2))
+        try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+}
+
+/// Opens StandBy for real for a few seconds, tries to get other apps in front of it, and writes
+/// down what macOS actually did: whether the kiosk options took, and who ended up in front.
+@MainActor
+private enum StandByCheck {
+    static func run(_ standby: StandByController, reportTo path: String) async {
+        var lines: [String] = []
+        func note(_ line: String) { lines.append(line) }
+        func front() -> String { NSWorkspace.shared.frontmostApplication?.localizedName ?? "none" }
+        func applied() -> NSApplication.PresentationOptions { NSApp.currentSystemPresentationOptions }
+
+        try? await Task.sleep(for: .seconds(1))
+        let clock = ContinuousClock()
+        let showTime = clock.measure { standby.show() }
+        note("show() took \(showTime)")
+        let kioskTime = clock.measure {
+            let kiosk = Kiosk()
+            kiosk.engage()
+            kiosk.disengage()
+        }
+        note("a kiosk engage and disengage takes \(kioskTime)")
+        // Main-thread hitches over the next 1.5 s, the length of the fade.
+        var worst = Duration.zero
+        var last = clock.now
+        for _ in 0..<75 {
+            try? await Task.sleep(for: .milliseconds(20))
+            let now = clock.now
+            worst = max(worst, now - last - .milliseconds(20))
+            last = now
+        }
+        note("longest main-thread hitch while it fades in: \(worst)")
+        try? await Task.sleep(for: .seconds(1.5))
+        let options = applied()
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let infos = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? [])
+            .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid }
+        for info in infos {
+            let bounds = info[kCGWindowBounds as String] as? [String: Any] ?? [:]
+            note("window layer \(info[kCGWindowLayer as String] ?? "?") onscreen \(info[kCGWindowIsOnscreen as String] ?? false) alpha \(info[kCGWindowAlpha as String] ?? "?") size \(bounds["Width"] ?? 0)x\(bounds["Height"] ?? 0)")
+        }
+        for window in NSApp.windows where window is StandByWindow {
+            note("StandByWindow visible \(window.isVisible) alpha \(window.alphaValue) level \(window.level.rawValue) occlusion visible \(window.occlusionState.contains(.visible)) frame \(window.frame)")
+        }
+        note("front after opening: \(front()), Perch active: \(NSApp.isActive), policy regular: \(NSApp.activationPolicy() == .regular)")
+        for (name, option) in [("hideDock", NSApplication.PresentationOptions.hideDock), ("hideMenuBar", .hideMenuBar),
+                               ("disableProcessSwitching", .disableProcessSwitching), ("disableForceQuit", .disableForceQuit),
+                               ("disableSessionTermination", .disableSessionTermination), ("disableAppleMenu", .disableAppleMenu)] {
+            note("applied \(name): \(options.contains(option))")
+        }
+        for bundleID in ["com.apple.finder", "com.apple.Safari", "com.apple.Terminal"] {
+            guard let other = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { continue }
+            other.activate()
+            try? await Task.sleep(for: .milliseconds(150))
+            let soon = front()
+            try? await Task.sleep(for: .milliseconds(850))
+            note("activated \(other.localizedName ?? bundleID): front 0.15 s later \(soon), 1 s later \(front()), kiosk applied: \(applied().contains(.disableProcessSwitching))")
+        }
+        // With Accessibility, a key never reaches macOS: post one as the keyboard would.
+        note("Accessibility allowed: \(InputBlocker.isAllowed), tap running: \(standby.isBlockingInput), listen access: \(CGPreflightListenEventAccess()), post access: \(CGPreflightPostEventAccess())")
+        if InputBlocker.isAllowed {
+            let before = InputBlocker.stopped
+            for down in [true, false] {
+                CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Space), keyDown: down)?.post(tap: .cghidEventTap)
+            }
+            try? await Task.sleep(for: .milliseconds(1200))
+            note("keys stopped before macOS saw them: \(InputBlocker.stopped - before) of 2, seen \(InputBlocker.seen)"); InputBlocker.seen = []
+            // Typing that asked for the password; put it away for the checks below.
+            standby.cancelPasswordForCheck()
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+
+        // A key asks for the password, inside StandBy.
+        standby.requestDismiss()
+        try? await Task.sleep(for: .milliseconds(600))
+        let field = NSApp.keyWindow?.firstResponder
+        note("password asked: key window StandBy \(NSApp.keyWindow is StandByWindow), typing goes to \(field.map { String(describing: type(of: $0)) } ?? "nothing")")
+        for window in NSApp.windows where window is StandByWindow {
+            note("while asking: level \(window.level.rawValue) on screen \(window.occlusionState.contains(.visible)) front \(front()) kiosk \(applied().contains(.disableProcessSwitching))")
+        }
+        if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first {
+            finder.activate()
+            try? await Task.sleep(for: .seconds(1))
+            note("activated Finder while asking: front \(front()), kiosk \(applied().contains(.disableProcessSwitching))")
+        }
+        if InputBlocker.isAllowed {
+            let before = InputBlocker.stopped
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Space), keyDown: down)
+                event?.flags = .maskCommand
+                event?.post(tap: .cghidEventTap)
+            }
+            try? await Task.sleep(for: .milliseconds(1200))
+            note("⌘Space while the password field shows, stopped: \(InputBlocker.stopped - before) of 2, seen \(InputBlocker.seen)")
+        }
+        note("a wrong password is \(StandByController.isPassword("definitely-not-it-\(UUID())", of: NSUserName()) ? "ACCEPTED" : "refused")")
+
+        // A new app opening, which comes to the front by itself.
+        let wasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").isEmpty
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit"),
+           let launched = try? await NSWorkspace.shared.openApplication(at: url, configuration: .init()) {
+            try? await Task.sleep(for: .milliseconds(300))
+            let soon = front()
+            try? await Task.sleep(for: .milliseconds(1200))
+            note("opened TextEdit: front 0.3 s later \(soon), 1.5 s later \(front()), kiosk applied: \(applied().contains(.disableProcessSwitching))")
+            if !wasRunning { launched.terminate() }
+        }
+        standby.hide(animated: false)
+        try? await Task.sleep(for: .milliseconds(300))
+        note("after closing: policy regular: \(NSApp.activationPolicy() == .regular), options left: \(applied().rawValue)")
+        try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+}
+
 /// Captures Perch's own windows (no Screen Recording permission needed for your own windows).
 @MainActor
 private struct Snapshotter {
