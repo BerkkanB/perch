@@ -1,57 +1,63 @@
 import AppKit
 import SwiftUI
 
-/// A standard macOS settings window: toolbar tabs, each a grouped form.
+/// The Settings window, laid out like System Settings: panes in a sidebar with a search field,
+/// each a grouped form.
 @MainActor
 final class SettingsWindowController {
     private let app: AppModel
     private(set) var window: NSWindow?
-    private var tabs: NSTabViewController?
+    private let navigation = SettingsNavigation()
 
     init(app: AppModel) {
         self.app = app
     }
 
-    func show(tab: SettingsTab? = nil) {
+    /// `onScreen: false` puts it far off screen, for snapshots.
+    func show(tab: SettingsTab? = nil, onScreen: Bool = true) {
         let window = window ?? makeWindow()
         self.window = window
-        if let tab, let index = SettingsTab.allCases.firstIndex(of: tab) {
-            tabs?.selectedTabViewItemIndex = index
-            window.title = tab.title
+        if let tab { navigation.go(to: tab) }
+        guard onScreen else {
+            window.orderFrontOffScreen()
+            return
         }
+        window.setFrameAutosaveName("SettingsWindow")
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
 
+    private static let width: CGFloat = 760
+
     private func makeWindow() -> NSWindow {
-        let tabs = SettingsTabsController()
-        tabs.tabStyle = .toolbar
-        tabs.transitionOptions = [.crossfade, .allowUserInteraction]
+        let root = NSHostingController(rootView: SettingsRoot(navigation: navigation).environment(app))
+        // The title, the back and forward buttons and the search field go to the window's toolbar.
+        root.sceneBridgingOptions = .all
+        // The window's size is its own: no pane changes it.
+        root.sizingOptions = []
 
-        for tab in SettingsTab.allCases {
-            let page = NSHostingController(rootView: AnyView(tab.view.environment(app)))
-            page.sizingOptions = .preferredContentSize
-            let item = NSTabViewItem(viewController: page)
-            item.label = tab.title
-            item.image = NSImage(systemSymbolName: tab.symbol, accessibilityDescription: tab.title)
-            tabs.addTabViewItem(item)
-        }
-
-        let window = NSWindow(contentViewController: tabs)
-        window.styleMask = [.titled, .closable]
-        window.toolbarStyle = .preference
+        let window = NSWindow(contentViewController: root)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
-        window.title = SettingsTab.general.title
+        // The pane's own title only arrives with the first change of pane.
+        window.title = navigation.tab.title
+        // Taller or shorter, but never wider, like System Settings.
+        window.contentMinSize = NSSize(width: Self.width, height: 520)
+        window.contentMaxSize = NSSize(width: Self.width, height: .greatestFiniteMagnitude)
+        window.setContentSize(NSSize(width: Self.width, height: 640))
         window.center()
-        self.tabs = tabs
         return window
     }
 }
 
-/// Keeps the window title in step with the selected tab, as in System Settings-style windows.
-final class SettingsTabsController: NSTabViewController {
-    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
-        super.tabView(tabView, didSelect: tabViewItem)
-        view.window?.title = tabViewItem?.label ?? "Settings"
+extension NSWindow {
+    /// Shows the window where nobody sees it, so snapshots don't get in your way. A titled window
+    /// is pulled back onto the screen as it comes up, so it's moved after that, unseen.
+    func orderFrontOffScreen() {
+        alphaValue = 0
+        orderFrontRegardless()
+        setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        alphaValue = 1
     }
 }

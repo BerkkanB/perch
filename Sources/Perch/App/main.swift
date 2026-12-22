@@ -8,6 +8,11 @@ if let command = Renderer.Command(arguments: CommandLine.arguments) {
     exit(succeeded ? 0 : 1)
 }
 
+// `~/.perch/bin/perch …`: change a setting or check a character, without starting the app.
+if CommandLine.arguments.dropFirst().first == "cli" {
+    exit(MainActor.assumeIsolated { PerchCommand.run(Array(CommandLine.arguments.dropFirst(2))) })
+}
+
 MainActor.assumeIsolated {
     let application = NSApplication.shared
     let delegate = AppDelegate()
