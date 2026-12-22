@@ -44,10 +44,11 @@ struct AgentBadge: Equatable {
     var name: String
     /// Other agents working or waiting, shown as "+N".
     var others: Int
+    /// One of those needs you, which turns "+N" orange.
+    var othersNeedYou = false
     var state: AgentSession.State
     var glance: AgentGlance
-    /// Text that doesn't fit scrolls, instead of being cut short.
-    var scrolls = false
+    var parts = AgentParts.both
     /// What it's about to do, in its own words, shown instead of the name.
     var intro: String?
     /// The step it's on and the ones after it, shown instead of the glance.
@@ -102,7 +103,7 @@ final class NotchModel {
     func updateRequestingSession() {
         // The request on screen stays until it's answered or put off: another one taking its place
         // under the pointer could get the click.
-        let current = requestingSession?.approval.map { !app.agents.isPutOff($0) } ?? false
+        let current = requestingSession?.approval?.isPutOff == false
         let id = isExpanded ? nil : current ? requestingSessionID : app.agents.openingApproval?.id
         if id != requestingSessionID { requestingSessionID = id }
     }
@@ -130,79 +131,76 @@ final class NotchModel {
         // answer or put it off.
         if app.agents.openingApproval != nil { return .expanded }
         if isExpanded { return .expanded }
-        if app.prefs.notchShowsHUD, app.hud.current != nil { return .hud }
-        if geometry.hasNotch, glanceSession != nil || showsSetupBadge || (app.prefs.notchShowsBadge && badgeModule != nil) { return .badge }
-        return .idle
+        let scene = scene
+        if scene.message != nil { return .hud }
+        guard geometry.hasNotch else { return .idle }
+        if scene.shown != nil { return .badge }
+        // Only what you're choosing, not what else would be there.
+        if app.showcaseTurn != nil { return .idle }
+        return showsSetupBadge || (app.prefs.notchShowsBadge && badgeModule != nil) ? .badge : .idle
     }
 
-    /// The agent the collapsed notch shows: one waiting for you if any, else each busy agent in
-    /// turn. It takes the badge's place while there is one.
-    var glanceSession: AgentSession? {
-        guard app.prefs.notchShowsAgentActivity else { return nil }
-        let active = app.agents.activeSessions
-        // What just happened, for a few seconds, even a session that just finished.
-        if let id = app.agents.spotlightID,
-           let session = active.first(where: { $0.id == id }) ?? app.agents.sessions.first(where: { $0.id == id }) {
-            return session
-        }
-        guard !active.isEmpty else { return nil }
-        // Then the one that asked last.
-        if let waiting = active.filter({ $0.shownState == .waiting }).max(by: { $0.orderedAt < $1.orderedAt }) { return waiting }
-        return active[glanceRotation % active.count]
+    /// What the closed notch says about agents. Everything below reads it from here.
+    var scene: NotchScene {
+        if let turn = app.showcaseTurn { return .showcase(turn: turn, display: app.prefs.agentDisplay) }
+        return NotchScene(.init(
+            sessions: app.agents.sessions, news: app.hud.news, rotation: glanceRotation,
+            display: app.prefs.agentDisplay, showsMessages: app.prefs.notchShowsHUD
+        ))
     }
 
-    /// The light under the closed notch: a part for each busy agent, in an order that stays
-    /// the same whichever of them did something last. Empty when it's off.
+    /// Whether the closed notch has a place for `news`.
+    func canShow(_ news: News) -> Bool {
+        news.message == nil ? geometry.hasNotch : app.prefs.notchShowsHUD
+    }
+
+    /// The light under the closed notch. Empty when it's off.
     var light: [NotchLightPart] {
         guard app.prefs.notchLight != .off, geometry.hasNotch else { return [] }
-        if app.isPreviewingNotchLight { return NotchLightPart.sample }
-        let active = app.agents.activeSessions
-        // Too many to tell apart: the ones that need you keep their parts.
-        let waiting = active.filter { $0.shownState == .waiting }
-        let others = active.filter { $0.shownState != .waiting }
-        return (waiting + others).prefix(Self.maxLightParts)
-            .sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
-            .map { NotchLightPart(id: $0.id, state: $0.shownState) }
+        return app.isPreviewingNotchLight ? NotchLightPart.sample : scene.light
     }
 
-    static let maxLightParts = 6
-
-    /// The collapsed notch asks you to finish setting Perch up, while no agent has anything to show.
+    /// The collapsed notch asks you to finish setting Perch up, or says a new version is out, while
+    /// no agent has anything to show.
     var showsSetupBadge: Bool {
-        app.needsSetup && glanceSession == nil
+        (app.needsSetup || app.updates.showsBadge) && scene.shown == nil
     }
 
     /// The session the collapsed notch shows, when `offset` points right of its middle: anywhere on
     /// the right wing, where what it does or asks is.
     func sessionShown(at offset: CGFloat) -> AgentSession? {
-        guard offset > geometry.notchWidth / 2 else { return nil }
-        return glanceSession
+        guard offset > geometry.notchWidth / 2, app.showcaseTurn == nil else { return nil }
+        return scene.shown?.session
     }
 
-    /// What the collapsed notch shows for `glanceSession`.
+    /// What the collapsed notch shows for the scene's session.
     var glanceBadge: AgentBadge? {
-        glanceSession.map { session in
+        let scene = scene
+        return scene.shown.map { shown in
+            let session = shown.session
             let full = app.prefs.notchShowsFullAgentText
+            let parts = app.prefs.agentParts
             // Without owls the glance counts them: "2 agents, 1 script".
-            let showsWorkers = session.shownState == .background && app.prefs.agentLook == .owls
+            let showsWorkers = shown.state == .background && app.prefs.agentLook == .owls && parts.showsCharacter
             // Only while it works: needing you matters more than the plan.
-            let plan = full && session.state == .working ? session.plan : nil
-            var glance = session.badgeGlance
-            if !full, session.shownState == .waiting, session.question != nil { glance.text = "asks you" }
+            let plan = full && shown.state == .working ? session.plan : nil
+            var glance = session.badgeGlance(as: shown.state)
+            if !full, shown.state == .waiting, session.openQuestion != nil { glance.text = "asks you" }
             // The short name is the project, as titles rarely fit.
             let shortNames = full ? [:] : AgentCenter.displayNames(for: app.agents.sessions, usingTitles: false)
             return AgentBadge(
                 id: session.id,
                 name: shortNames[session.id] ?? displayName(of: session),
-                others: otherActiveSessions,
-                state: session.shownState,
+                others: scene.others,
+                othersNeedYou: scene.othersNeedYou,
+                state: shown.state,
                 glance: glance,
-                scrolls: full,
+                parts: parts,
                 intro: plan?.intro,
                 steps: plan?.remaining.map(\.text) ?? [],
                 workers: showsWorkers ? session.background.agents.count : 0,
                 scripts: showsWorkers ? session.background.shells.count : 0,
-                accessibilityLabel: "\(session.project): \(session.statusText)"
+                accessibilityLabel: "\(session.project): \(session.statusText(as: shown.state))"
             )
         }
     }
@@ -212,14 +210,13 @@ final class NotchModel {
         app.agents.displayNames[session.id] ?? session.project
     }
 
-    /// Other agents working or waiting, shown as "+N".
-    var otherActiveSessions: Int {
-        max(0, app.agents.activeSessions.count - 1)
-    }
-
-    /// The module the badge is about: the first one that is on.
+    /// The module the badge is about: the first one that is on. Not Stay Awake while it only
+    /// follows agents that are to stay behind the notch: its sun would sit there all the time.
     var badgeModule: (any PerchModule)? {
-        app.modules.first { $0.isOn }
+        app.modules.first { module in
+            guard module.isOn else { return false }
+            return app.prefs.agentDisplay == .always || module.id != app.stayAwake.id || !app.stayAwake.isOnForAgents
+        }
     }
 
     /// macOS reports the Mac as hot or very hot (the levels the heat guard acts on).
@@ -237,23 +234,35 @@ final class NotchModel {
     /// How far the badge extends on each side of the camera. Both sides always match, sized for
     /// the fuller one: the symbol (and a thermometer when hot) on the left, time left on the right.
     var badgeWing: CGFloat {
-        if let session = glanceSession {
-            guard app.prefs.notchShowsFullAgentText else { return Self.shortAgentWing + Self.othersRoom(otherActiveSessions) }
-            let hasMuchToSay = session.state == .working ? session.plan != nil : session.question != nil
-            let wing = hasMuchToSay ? Self.planWing : Self.agentWing
-            return wing + Self.othersRoom(otherActiveSessions)
+        let scene = scene
+        if let shown = scene.shown {
+            guard app.prefs.agentParts.showsText else { return Self.characterWing }
+            guard app.prefs.notchShowsFullAgentText else { return Self.shortAgentWing + Self.othersRoom(scene.others) }
+            let hasMuchToSay = shown.state == .working ? shown.session.plan != nil : shown.session.openQuestion != nil
+            let wing = hasMuchToSay ? planWing : agentWing
+            return wing + Self.othersRoom(scene.others)
         }
-        if showsSetupBadge { return Self.agentWing }
+        if showsSetupBadge { return app.needsSetup ? 160 : Self.shortAgentWing }
         if badgeModule?.timer?.isRunning == true { return 58 }
         return isRunningHot ? 50 : 32
     }
 
-    /// The usual width: longer text is cut short, so the notch leaves the menu bar its room.
+    /// The usual width: longer text scrolls, so the notch leaves the menu bar its room.
     static let shortAgentWing: CGFloat = 112
-    /// With full text on, and for "Connect Claude Code".
-    static let agentWing: CGFloat = 160
-    /// Room for an agent's intro and steps to scroll through.
-    static let planWing: CGFloat = 230
+    /// Just the character, with the same margins it has beside text.
+    static let characterWing = AgentWing.leading + AgentCharacter.size.width + AgentWing.cameraGap
+
+    /// The left wing's sizes, shared with `AgentWings`.
+    enum AgentWing {
+        static let leading: CGFloat = 14
+        static let spacing: CGFloat = 7
+        /// Kept clear beside the camera.
+        static let cameraGap: CGFloat = 8
+    }
+    /// With full text on: room for an agent's intro and steps to scroll through, as wide as you set it.
+    var planWing: CGFloat { app.prefs.notchWing }
+    /// With full text on but only a name and a word or two to show: 160 at the standard width.
+    var agentWing: CGFloat { max(Self.shortAgentWing, (planWing * 160 / NotchWidth.standard).rounded()) }
 
     /// What "+2" takes beside the text: the notch gets that much wider, so the text keeps its room.
     static func othersRoom(_ others: Int) -> CGFloat {
@@ -263,12 +272,16 @@ final class NotchModel {
     }
 
     /// How long the badge stays with the agent it shows before the next one's turn: long enough
-    /// to read its intro and steps once.
+    /// to read its text once, as it scrolls.
     var glanceTurnDuration: TimeInterval {
-        guard let badge = glanceBadge, badge.intro != nil || !badge.steps.isEmpty else { return 4 }
-        let room = Self.planWing - 50
-        let longest = max(badge.title.roundDuration(in: room), badge.stepLine?.roundDuration(in: room) ?? 0)
-        return min(max(4, longest), 30)
+        guard let badge = glanceBadge, badge.parts.showsText else { return 4 }
+        typealias Wing = AgentWing
+        let margins = Wing.leading + Wing.cameraGap
+        let character = badge.parts.showsCharacter ? AgentCharacter.size.width + Wing.spacing : 0
+        let title = badge.title.roundDuration(in: badgeWing - margins - character - Self.othersRoom(badge.others))
+        // What it's at changes more often than turns do, so only its steps are waited for.
+        let steps = badge.stepLine?.roundDuration(in: badgeWing - margins) ?? 0
+        return min(max(4, title, steps), 30)
     }
 
     /// How far a HUD extends on each side of the camera.
@@ -277,8 +290,9 @@ final class NotchModel {
     /// A HUD's wings: the usual width, or for a finished agent as wide as its name needs (both
     /// sides match), up to `Done.maxWing`.
     var hudWing: CGFloat {
-        guard let message = app.hud.current, message.isDone else { return Self.baseHUDWing }
-        return Self.doneWing(for: message)
+        let scene = scene
+        guard let message = scene.message, message.isDone else { return Self.baseHUDWing }
+        return Self.doneWing(for: message) + Self.othersRoom(scene.others)
     }
 
     /// The finished-agent HUD's sizes, shared with `DoneWings`.
@@ -325,6 +339,8 @@ final class NotchModel {
         static let primaryHeight: CGFloat = 44
         static let controlsGap: CGFloat = 8
         static let tileHeight: CGFloat = 50
+        /// The switches in the notch, without their second line.
+        static let compactTileHeight: CGFloat = 34
         static let tileSpacing: CGFloat = 8
         static let tileColumns = 3
         /// The storage, memory and network tiles under the switches.
@@ -375,7 +391,7 @@ final class NotchModel {
         let open = bodySize(for: .expanded)
         let radii = radii(for: .expanded)
         // Also room for the widest wings, an agent's plan or a done message, and the glow around it.
-        let widestWing = max(Done.maxWing, Self.planWing + Self.othersRoom(99))
+        let widestWing = max(Done.maxWing, planWing) + Self.othersRoom(99)
         let widestHUD = geometry.notchWidth + 2 * widestWing + 2 * self.radii(for: .hud).top
         let width = max(open.width + 2 * radii.top, widestHUD)
         return CGSize(width: width + 2 * Self.shadowPadding, height: open.height + Self.shadowPadding)
@@ -398,23 +414,30 @@ final class NotchModel {
             + setupHeight + sessionsHeight + controlsHeight + readingsHeight + List.bottom
     }
 
-    /// The setup card, divider included, while there's something to set up.
+    /// The setup card while there's something to set up and the line about a new version, each
+    /// with its divider.
     var setupHeight: CGFloat {
-        guard app.needsSetup else { return 0 }
-        return SetupSection.height(app: app) + List.sectionDivider
+        (app.needsSetup ? SetupSection.height(app: app) + List.sectionDivider : 0)
+            + (app.updates.offered != nil ? List.rowHeight + List.sectionDivider : 0)
     }
 
     /// The main switch's line plus the tiles (the other switches, StandBy and Sleep).
     var controlsHeight: CGFloat {
         let tiles = app.secondary.count + 2
         let rows = CGFloat((tiles + List.tileColumns - 1) / List.tileColumns)
-        return List.primaryHeight + List.controlsGap + rows * List.tileHeight + (rows - 1) * List.tileSpacing
+        return List.primaryHeight + List.controlsGap + rows * List.compactTileHeight + (rows - 1) * List.tileSpacing
     }
 
-    /// The storage, memory and network tiles (nothing until the first reading), and the details
-    /// open under them.
+    /// The storage, memory and network tiles: all of them if you want them here, otherwise only
+    /// what is about to run out. The menu always has them.
+    var showsReadings: Bool {
+        app.prefs.notchShowsReadings ? app.system.hasReadings : app.system.isCritical
+    }
+
+    /// Those tiles, and the details open under them.
     var readingsHeight: CGFloat {
-        (app.system.hasReadings ? List.readingsGap + List.tileHeight : 0) + OpenDetails.height(app: app)
+        (showsReadings ? List.readingsGap + List.tileHeight : 0)
+            + OpenDetails.height(app: app, showsTraffic: app.prefs.notchShowsReadings)
     }
 
     /// The agent sessions block, divider included; nothing when there are no sessions.

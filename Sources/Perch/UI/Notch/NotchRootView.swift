@@ -40,8 +40,12 @@ struct NotchRootView: View {
                     .transition(.opacity)
             }
         case .hud?:
-            if let message = app.hud.current, message.isDone {
-                DoneWings(message: message, notchWidth: model.geometry.notchWidth, wing: model.hudWing)
+            let scene = model.scene
+            if let message = scene.message, message.isDone {
+                DoneWings(
+                    message: message, others: scene.others, othersNeedYou: scene.othersNeedYou,
+                    notchWidth: model.geometry.notchWidth, wing: model.hudWing
+                )
                     .frame(size: model.bodySize(for: .hud))
                     .id(message.id)
                     .transition(Motion.reduceMotion ? .opacity : .asymmetric(
@@ -50,7 +54,7 @@ struct NotchRootView: View {
                             .combined(with: .scale(scale: 0.82, anchor: .top))
                             .combined(with: .modifier(active: Blurred(radius: 5), identity: Blurred(radius: 0)))
                     ))
-            } else if let message = app.hud.current {
+            } else if let message = scene.message {
                 HUDWings(message: message, notchWidth: model.geometry.notchWidth)
                     .frame(size: model.bodySize(for: .hud))
                     .id(message.id)
@@ -98,12 +102,16 @@ private struct NotchListContent: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: model.geometry.notchHeight)
 
-            StatsLine(onSettings: app.openSettings)
+            StatsLine(isBrief: true, onSettings: app.openSettings)
                 .frame(height: Layout.statsHeight)
                 .padding(.top, Layout.statsTop)
                 .padding(.horizontal, Layout.rowInset)
                 .padding(.bottom, Layout.statsGap)
 
+            if let update = app.updates.offered {
+                UpdateRow(update: update)
+                SectionDivider()
+            }
             if app.needsSetup {
                 SetupSection()
                 SectionDivider()
@@ -111,13 +119,13 @@ private struct NotchListContent: View {
 
             AgentsSection()
 
-            ControlsSection()
+            ControlsSection(isCompact: true)
 
-            if app.system.hasReadings {
-                SystemReadings()
+            if model.showsReadings {
+                SystemReadings(onlyCritical: !app.prefs.notchShowsReadings)
                     .padding(.top, Layout.readingsGap)
             }
-            OpenDetails()
+            OpenDetails(showsTraffic: app.prefs.notchShowsReadings)
 
             Spacer(minLength: 0)
         }
@@ -233,9 +241,9 @@ private struct BadgeWings: View {
 /// command on the right ("✎ middleware.ts"), or its workers once only they are busy. Both sides
 /// are the same width.
 ///
-/// Text that doesn't fit is cut short. With `notchShowsFullAgentText` on it scrolls instead, and an
-/// agent that keeps a task list shows that, with more room: what it's about to do on
-/// the left, the step it's on and the next ones on the right.
+/// Text that doesn't fit scrolls. With `notchShowsFullAgentText` on it has more room, and an agent
+/// that keeps a task list shows that: what it's about to do on the left, the step it's on and the
+/// next ones on the right. `AgentParts` leaves out the character or all of the text.
 ///
 /// It changes every few seconds while agents work, so the changes play in Core Animation: the
 /// next agent's turn cross-fades the name and the right wing (the manager stays), and a new
@@ -246,37 +254,33 @@ private struct AgentWings: View, Equatable {
     let wing: CGFloat
     let notchWidth: CGFloat
 
+    private typealias Wing = NotchModel.AgentWing
+
     var body: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 7) {
-                AgentMark(.manager(badge.state), size: .notch)
-                LayerCrossfade(key: turn, fade: BadgeTurn.fade) {
-                    HStack(spacing: 7) {
-                        if badge.scrolls {
+            HStack(spacing: Wing.spacing) {
+                if badge.parts.showsCharacter {
+                    AgentMark(.manager(badge.state), size: .notch)
+                }
+                if badge.parts.showsText {
+                    LayerCrossfade(key: turn, fade: BadgeTurn.fade) {
+                        HStack(spacing: Wing.spacing) {
                             badge.title
-                        } else {
-                            Text(badge.name)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Ink.primary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        if badge.others > 0 {
-                            Text("+\(badge.others)")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Ink.tertiary)
-                                .fixedSize()
+                            OthersCount(count: badge.others, needYou: badge.othersNeedYou)
                         }
                     }
                 }
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
+            .padding(.leading, Wing.leading)
+            .padding(.trailing, Wing.cameraGap)
             .frame(width: wing, alignment: .leading)
 
             Spacer(minLength: notchWidth)
 
-            if let steps = badge.stepLine {
+            if !badge.parts.showsText {
+                // The black shape is centered on the camera, so this side is as wide.
+                Color.clear.frame(width: wing)
+            } else if let steps = badge.stepLine {
                 LayerCrossfade(key: turn, fade: BadgeTurn.fade) {
                     steps.frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -288,12 +292,27 @@ private struct AgentWings: View, Equatable {
                     .padding(.trailing, 12)
                     .frame(width: wing, alignment: .trailing)
             } else {
-                GlanceWing(turn: turn, glance: badge.glance, color: badge.state.color, scrolls: badge.scrolls)
+                GlanceWing(turn: turn, glance: badge.glance, color: badge.state.color)
                     .frame(width: wing)
             }
         }
         .accessibilityElement()
         .accessibilityLabel(badge.accessibilityLabel)
+    }
+}
+
+/// "+2": the other agents that work or wait, in orange when one of them needs you.
+private struct OthersCount: View {
+    let count: Int
+    let needYou: Bool
+
+    var body: some View {
+        if count > 0 {
+            Text("+\(count)")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(needYou ? AgentSession.State.waiting.color : Ink.tertiary)
+                .fixedSize()
+        }
     }
 }
 
@@ -339,6 +358,8 @@ private struct HUDWings: View {
 private struct DoneWings: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: HUDMessage
+    let others: Int
+    let othersNeedYou: Bool
     let notchWidth: CGFloat
     let wing: CGFloat
 
@@ -350,8 +371,11 @@ private struct DoneWings: View {
         HStack(spacing: 0) {
             HStack(spacing: Done.tickGap) {
                 DoneTick(tint: message.tint, size: Done.tickSize)
-                MarqueeText(message.title, color: Ink.primary, size: Done.titleSize, weight: .semibold)
-                    .modifier(emerging(from: -1, delay: 0.06))
+                HStack(spacing: NotchModel.AgentWing.spacing) {
+                    MarqueeText(message.title, color: Ink.primary, size: Done.titleSize, weight: .semibold)
+                    OthersCount(count: others, needYou: othersNeedYou)
+                }
+                .modifier(emerging(from: -1, delay: 0.06))
             }
             .padding(.leading, Done.edgePadding)
             .frame(width: wing, alignment: .leading)

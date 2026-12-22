@@ -80,7 +80,7 @@ final class AgentEventTests: XCTestCase {
 
     @MainActor
     func testSessionLifecycle() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let center = AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
         let env = ["__CFBundleIdentifier": "com.mitchellh.ghostty"]
 
@@ -118,7 +118,7 @@ final class AgentEventTests: XCTestCase {
 
     @MainActor
     func testTwoWorkingSessionsKeepTheirOrderAndBothUpdate() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let center = AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "one", "cwd": "/code/app", "prompt": "add login tests"])
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "two", "cwd": "/code/app", "prompt": "fix flaky build"])
@@ -148,7 +148,7 @@ final class AgentEventTests: XCTestCase {
 
     @MainActor
     func testDecidingAnswersAndClears() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let center = AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
         center.simulate(["hook_event_name": "PermissionRequest", "session_id": "a", "tool_name": "Bash", "tool_input": ["command": "ls"]])
         let id = try XCTUnwrap(center.pendingApproval?.id)
@@ -157,9 +157,30 @@ final class AgentEventTests: XCTestCase {
         XCTAssertEqual(center.sessions.first?.state, .working)
     }
 
+    /// A second click on Allow, with the next request already in the first one's place.
+    @MainActor
+    func testAnAnswerIsOnlyForTheRequestItWasGivenTo() throws {
+        let center = AgentCenter(prefs: Preferences(defaults: .forTest()), hud: HUDCenter())
+        for (agent, command) in [("x", "ls"), ("y", "rm -rf build")] {
+            center.simulate(["hook_event_name": "PermissionRequest", "session_id": "a", "agent_id": agent, "tool_name": "Bash", "tool_input": ["command": command]])
+        }
+        let first = try XCTUnwrap(center.pendingApproval?.approval)
+        XCTAssertEqual(first.detail, "ls")
+        center.decide("claude:a", request: first.id, allow: true)
+        let second = try XCTUnwrap(center.pendingApproval?.approval)
+        XCTAssertEqual(second.detail, "rm -rf build")
+
+        center.decide("claude:a", request: first.id, allow: true)
+        center.answerLater("claude:a", request: first.id)
+        center.answer("claude:a", request: first.id, selections: [:])
+        XCTAssertEqual(center.pendingApproval?.approval, second, "nothing meant for the first reaches it")
+        center.decide("claude:a", request: second.id, allow: false)
+        XCTAssertNil(center.pendingApproval)
+    }
+
     @MainActor
     func testApprovalsStayInTheAgentsAppWhileItIsInFront() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let prefs = Preferences(defaults: defaults)
         let center = AgentCenter(prefs: prefs, hud: HUDCenter())
         var frontmost = "com.mitchellh.ghostty"
@@ -193,7 +214,7 @@ final class AgentEventTests: XCTestCase {
 
     @MainActor
     func testPromptTagsDropTrailingPunctuation() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let center = AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "one", "cwd": "/code/app", "prompt": "commit to main, then push"])
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "two", "cwd": "/code/app", "prompt": "fix it."])
@@ -205,7 +226,7 @@ final class AgentEventTests: XCTestCase {
 final class BackgroundWorkTests: XCTestCase {
     @MainActor
     private func makeCenter(hud: HUDCenter? = nil) throws -> AgentCenter {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         return AgentCenter(prefs: Preferences(defaults: defaults), hud: hud ?? HUDCenter())
     }
 
@@ -216,7 +237,7 @@ final class BackgroundWorkTests: XCTestCase {
         func send(_ name: String, _ more: [String: Any] = [:]) {
             center.simulate(["hook_event_name": name, "session_id": "a", "cwd": "/code/api"].merging(more) { $1 })
         }
-        var state: AgentSession.State? { center.sessions.first?.shownState }
+        var state: AgentSession.State? { center.sessions.first?.state }
 
         send("UserPromptSubmit", ["prompt": "go"])
         send("SubagentStart", ["agent_id": "x", "agent_type": "Explore"])
@@ -252,7 +273,7 @@ final class BackgroundWorkTests: XCTestCase {
         let id = try XCTUnwrap(center.pendingApproval?.id)
         XCTAssertEqual(center.sessions.first?.state, .waiting)
         center.decide(id, allow: true)
-        XCTAssertEqual(center.sessions.first?.state, .done, "the turn was already over")
+        XCTAssertEqual(center.sessions.first?.state, .background, "the turn was already over")
     }
 
     func testStopListsWhatStillRuns() throws {
@@ -271,6 +292,35 @@ final class BackgroundWorkTests: XCTestCase {
         XCTAssertEqual(work.subagents.map(\.task), ["Check the docs"])
         XCTAssertEqual(work.subagents.first?.activity, "Reading a.md")
         XCTAssertEqual(work.summary, "In the background: 1 agent, 2 scripts")
+    }
+
+    func testAListedScriptStaysUntilALookAtTheProcesses() {
+        let setup = "/bin/zsh -c source /u/.claude/shell-snapshots/snapshot-zsh-1.sh && eval "
+        let export = BackgroundShells.Found(pid: 5, command: setup + "'make export' < /dev/null", age: 30)
+        let list: [String: Any] = ["background_tasks": [
+            ["id": "1", "type": "shell", "status": "running", "command": "make export"],
+            ["id": "2", "type": "shell", "status": "running", "command": "make 'the site'", "description": "Build the site"],
+        ]]
+        var work = BackgroundWork()
+        work.expect(["command": "make export"])
+        work.update(shells: [export], isTurnOver: false, lookedAt: .now)
+        work.reconcile(stopEvent: list, looksUpShells: true)
+        XCTAssertEqual(work.shells.map(\.pid), [5, nil], "one is known already")
+        XCTAssertEqual(work.shells.last?.task, "Build the site")
+        XCTAssertTrue(work.shells.allSatisfy(\.isAwaited))
+
+        work.update(shells: [export], isTurnOver: true, lookedAt: .now - 1)
+        XCTAssertEqual(work.shells.count, 2, "a look from before it was listed says nothing about it")
+        let site = BackgroundShells.Found(pid: 6, command: setup + "'make '\"'\"'the site'\"'\"'' < /dev/null", age: 2)
+        work.update(shells: [export, site], isTurnOver: true, lookedAt: .now + 1)
+        XCTAssertEqual(work.shells.map(\.pid), [5, 6])
+        XCTAssertEqual(work.shells.last?.task, "Build the site")
+
+        // Twice the same command is two scripts.
+        work.update(shells: [export], isTurnOver: true, lookedAt: .now + 1)
+        let twice = ["id": "3", "type": "shell", "status": "running", "command": "make export"]
+        work.reconcile(stopEvent: ["background_tasks": [twice, twice]], looksUpShells: true)
+        XCTAssertEqual(work.shells.map(\.pid), [5, nil])
     }
 
     func testASubagentIsNamedAfterWhatItWasAskedToDo() {
@@ -376,7 +426,7 @@ final class BackgroundWorkTests: XCTestCase {
 
     @MainActor
     func testWhatCountsAsWorkIsYourChoice() throws {
-        let prefs = Preferences(defaults: try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)")))
+        let prefs = Preferences(defaults: UserDefaults.forTest())
         let center = AgentCenter(prefs: prefs, hud: HUDCenter())
         center.simulate(["hook_event_name": "Stop", "session_id": "a", "cwd": "/code/api"])
         center.simulate(shells: [.init(task: "server", ports: [3000])], in: "claude:a")
@@ -402,6 +452,9 @@ final class BackgroundWorkTests: XCTestCase {
         XCTAssertNotNil(center.pendingApproval, "still there to answer")
         center.simulate(request)
         XCTAssertNotNil(center.openingApproval, "a new request opens it again")
+        center.decide("claude:a", allow: true)
+        XCTAssertNil(center.openingApproval)
+        XCTAssertNotNil(center.pendingApproval, "and the one put off still waits")
     }
 
     @MainActor
@@ -486,31 +539,41 @@ final class BackgroundWorkTests: XCTestCase {
 /// finished session until you look.
 final class GlanceTests: XCTestCase {
     @MainActor
-    private func makeCenter() throws -> AgentCenter {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
-        return AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
+    private func makeCenter(hud: HUDCenter? = nil) throws -> AgentCenter {
+        let defaults = UserDefaults.forTest()
+        return AgentCenter(prefs: Preferences(defaults: defaults), hud: hud ?? HUDCenter())
     }
 
     @MainActor
-    func testWhatJustHappenedIsInTheSpotlight() throws {
-        let center = try makeCenter()
+    func testWhatJustHappenedIsNews() throws {
+        let hud = HUDCenter()
+        let center = try makeCenter(hud: hud)
+        var newsID: String? { hud.news?.subject?.id }
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
-        XCTAssertEqual(center.spotlightID, "claude:a", "started working")
+        XCTAssertEqual(newsID, "claude:a", "started working")
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "b", "prompt": "go"])
-        XCTAssertEqual(center.spotlightID, "claude:b")
+        XCTAssertEqual(newsID, "claude:b")
         center.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Read", "tool_input": ["file_path": "/f"]])
-        XCTAssertEqual(center.spotlightID, "claude:b", "carrying on isn't news")
+        XCTAssertEqual(newsID, "claude:b", "carrying on isn't news")
         center.simulate(["hook_event_name": "Stop", "session_id": "a"])
-        XCTAssertEqual(center.spotlightID, "claude:a", "finishing is")
+        XCTAssertEqual(newsID, "claude:a", "finishing is")
+        XCTAssertEqual(center.activeSessions.map(\.id), ["claude:b"], "and nothing keeps it there after that")
     }
 
     @MainActor
-    func testAFinishedSessionOnlyShowsForAWhile() throws {
+    func testCompactingMidTurnKeepsTheSessionWorking() throws {
         let center = try makeCenter()
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
-        center.simulate(["hook_event_name": "Stop", "session_id": "a"])
-        XCTAssertEqual(center.spotlightID, "claude:a", "shown for a few seconds")
-        XCTAssertTrue(center.activeSessions.isEmpty, "then nothing keeps it there")
+        center.simulate(["hook_event_name": "SubagentStart", "session_id": "a", "agent_id": "x", "agent_type": "Explore"])
+        center.simulate(["hook_event_name": "SessionStart", "session_id": "a", "source": "compact"])
+        XCTAssertEqual(center.sessions.first?.state, .working, "the turn goes on after compacting")
+        center.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Read", "tool_input": ["file_path": "/f"]])
+        XCTAssertEqual(center.sessions.first?.state, .working, "not done: no new prompt comes after compacting")
+        XCTAssertEqual(center.sessions.first?.background.agents.count, 1, "its subagents run on")
+
+        // Resuming does start with nothing going.
+        center.simulate(["hook_event_name": "SessionStart", "session_id": "a", "source": "resume"])
+        XCTAssertEqual(center.sessions.first?.state, .idle)
     }
 
     func testStandByDoesntReopenRightAfterClosing() {
@@ -518,6 +581,26 @@ final class GlanceTests: XCTestCase {
         XCTAssertFalse(StandByController.opensWhenIdle(idle: 600, sinceClosed: 3, minutes: 5))
         XCTAssertTrue(StandByController.opensWhenIdle(idle: 600, sinceClosed: 300, minutes: 5))
         XCTAssertFalse(StandByController.opensWhenIdle(idle: 10, sinceClosed: 9999, minutes: 5))
+    }
+
+    func testStandByDoesntLockTheMacWhileItShouldKeepGoing() {
+        let opened = Date(timeIntervalSince1970: 0), later = Date(timeIntervalSince1970: 3600)
+        XCTAssertEqual(StandByController.handoverCountsFrom(opened, keepsGoing: false, now: later), opened)
+        XCTAssertEqual(StandByController.handoverCountsFrom(opened, keepsGoing: true, now: later), later, "the minutes start over")
+    }
+
+    @MainActor
+    func testStayAwakeAndScreenOnKeepTheDisplayOn() async throws {
+        let app = AppModel(defaults: UserDefaults.forTest())
+        XCTAssertFalse(app.keepsGoing)
+        app.stayAwake.setPreviewState(isOn: true)
+        XCTAssertTrue(app.keepsGoing)
+        app.stayAwake.setPreviewState(isOn: false)
+        let screenOn = try XCTUnwrap(app.secondary.first { $0 is ScreenOnModule })
+        await screenOn.setOn(true, source: .ui)
+        XCTAssertTrue(app.keepsGoing)
+        await screenOn.setOn(false, source: .ui)
+        XCTAssertFalse(app.keepsGoing)
     }
 }
 
@@ -546,7 +629,7 @@ final class ClaudeConfigTests: XCTestCase {
 final class UnannouncedEndTests: XCTestCase {
     @MainActor
     private func makeCenter() throws -> AgentCenter {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         return AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
     }
 
@@ -653,7 +736,7 @@ final class UnannouncedEndTests: XCTestCase {
 
     @MainActor
     func testTheRequestOnScreenIsNotReplacedByAnother() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let app = AppModel(defaults: defaults)
         let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1500, height: 900), notchWidth: 180, notchHeight: 32))
         for id in ["old", "new"] { app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": id, "prompt": "go"]) }
@@ -718,7 +801,7 @@ final class TurnQuestionTests: XCTestCase {
 
     @MainActor
     func testAQuestionAtTheEndNeedsYouUntilYouAnswer() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let hud = HUDCenter()
         let center = AgentCenter(prefs: Preferences(defaults: defaults), hud: hud)
         var played: [String] = []
@@ -726,12 +809,12 @@ final class TurnQuestionTests: XCTestCase {
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "b", "prompt": "other"])
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
         center.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__wrap_up", "tool_input": wrapUp])
-        XCTAssertEqual(center.sessions.last?.shownState, .working, "the turn isn't over yet")
+        XCTAssertEqual(center.sessions.last?.state, .working, "the turn isn't over yet")
         center.simulate(["hook_event_name": "Stop", "session_id": "a"])
 
         let session = try XCTUnwrap(center.sessions.first)
         XCTAssertEqual(session.id, "claude:a", "before the one that works")
-        XCTAssertEqual(session.shownState, .waiting)
+        XCTAssertEqual(session.state, .waiting)
         XCTAssertEqual(session.badgeGlance.text, "Commit and push?")
         XCTAssertEqual(session.question?.options, ["Yes, 0.2 s", "Create Pr"])
         XCTAssertEqual(played, ["Funk"])
@@ -760,11 +843,40 @@ final class TurnQuestionTests: XCTestCase {
         tail = TranscriptTail(lines: lines)
         XCTAssertNil(tail.question)
         XCTAssertEqual(tail.lastPrompt, "fix it")
+        lines += try line("user", "This session is being continued", ["isCompactSummary": true])
+        XCTAssertEqual(TranscriptTail(lines: lines).lastPrompt, "fix it", "a summary isn't yours")
+
+        // Your prompt can be far back.
+        let projects = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: projects) }
+        try FileManager.default.createDirectory(at: projects.appendingPathComponent("p"), withIntermediateDirectories: true)
+        for _ in 0..<20 { lines += try line("user", [["type": "tool_result", "content": String(repeating: "x", count: 1000)]]) }
+        try lines.write(to: projects.appendingPathComponent("p/s.jsonl"))
+        XCTAssertEqual(TranscriptTail.read(sessionID: "s", in: [projects], bytes: 2000)?.lastPrompt, "fix it")
+        let short = try XCTUnwrap(TranscriptTail.read(sessionID: "s", in: [projects], bytes: 2000, most: 4000))
+        XCTAssertNil(short.lastPrompt, "but it doesn't read on forever")
+    }
+
+    @MainActor
+    func testDoneIsNewsForAFewMinutes() throws {
+        let center = AgentCenter(prefs: Preferences(defaults: .forTest()), hud: HUDCenter())
+        center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
+        center.simulate(["hook_event_name": "Stop", "session_id": "a"])
+        center.settleFinished()
+        XCTAssertEqual(center.sessions.first?.state, .done)
+        center.settleFinished(now: .now.addingTimeInterval(AgentCenter.doneFor + 1))
+        XCTAssertEqual(center.sessions.first?.state, .idle)
+
+        // One that asks something still does.
+        center.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__wrap_up", "tool_input": wrapUp])
+        center.simulate(["hook_event_name": "Stop", "session_id": "a"])
+        center.settleFinished(now: .now.addingTimeInterval(AgentCenter.doneFor + 1))
+        XCTAssertEqual(center.sessions.first?.state, .waiting)
     }
 
     @MainActor
     func testAClickListsDetailsUnlessTheSessionWaitsForYou() throws {
-        let app = AppModel(defaults: try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)")))
+        let app = AppModel(defaults: UserDefaults.forTest())
         var closed = 0
         app.closeTransientUI = { closed += 1 }
         func session() throws -> AgentSession { try XCTUnwrap(app.agents.sessions.first) }
@@ -785,7 +897,7 @@ final class TurnQuestionTests: XCTestCase {
 
     @MainActor
     func testTheRightSideBesideTheCameraOpensTheSessionShown() throws {
-        let app = AppModel(defaults: try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)")))
+        let app = AppModel(defaults: UserDefaults.forTest())
         let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1500, height: 900), notchWidth: 180, notchHeight: 32))
         XCTAssertNil(model.sessionShown(at: 200), "no agent beside the camera: the notch opens")
         app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
@@ -799,7 +911,7 @@ final class TurnQuestionTests: XCTestCase {
 
     @MainActor
     func testWhatClaudeCodeSendsByItselfIsNotYourPrompt() throws {
-        let center = AgentCenter(prefs: Preferences(defaults: try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))), hud: HUDCenter())
+        let center = AgentCenter(prefs: Preferences(defaults: UserDefaults.forTest()), hud: HUDCenter())
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "fix the login"])
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "<monitor-event task=\"b1\">tick</monitor-event>"])
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "<task-notification>\ndone</task-notification>"])
@@ -879,7 +991,7 @@ final class AgentPlanTests: XCTestCase {
 
     @MainActor
     func testAMessageMidTurnKeepsThePlanAndStopDropsIt() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let center = AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
         center.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Read", "tool_input": ["file_path": "/a.swift"]])
@@ -893,7 +1005,7 @@ final class AgentPlanTests: XCTestCase {
 
     @MainActor
     func testTheNotchStaysShortUnlessFullTextIsOn() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let app = AppModel(defaults: defaults)
         let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1500, height: 900), notchWidth: 180, notchHeight: 32))
         let ask = "Should the Expenses card treat ad spend as a cost?"
@@ -909,7 +1021,7 @@ final class AgentPlanTests: XCTestCase {
         app.prefs.notchShowsFullAgentText = true
         XCTAssertEqual(model.glanceBadge?.name, "Postman alternatives for API testing")
         XCTAssertEqual(model.glanceBadge?.intro, "I'll fix it.")
-        XCTAssertEqual(model.badgeWing, NotchModel.planWing)
+        XCTAssertEqual(model.badgeWing, model.planWing)
 
         app.agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__wrap_up", "tool_input": ["recap": "Done.", "ask": ask]])
         app.agents.simulate(["hook_event_name": "Stop", "session_id": "a"])
@@ -921,18 +1033,17 @@ final class AgentPlanTests: XCTestCase {
 
     @MainActor
     func testTheLightHasAPartForEachBusyAgent() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let app = AppModel(defaults: defaults)
         app.prefs.setupPutOff = true
-        app.prefs.notchShowsAgentActivity = false
+        app.prefs.agentDisplay = .never
         let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1500, height: 900), notchWidth: 180, notchHeight: 32))
         for id in ["b", "a"] {
             app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": id, "cwd": "/code/\(id)", "prompt": "go"])
         }
-        XCTAssertEqual(model.light, [], "off by default")
-
-        app.prefs.notchLight = .glow
-        XCTAssertEqual(Preferences(defaults: defaults).notchLight, .glow, "kept for the next launch")
+        XCTAssertEqual(app.prefs.notchLight, .glow, "on by default")
+        app.prefs.notchLight = .line
+        XCTAssertEqual(Preferences(defaults: defaults).notchLight, .line, "kept for the next launch")
         XCTAssertEqual(model.light.map(\.id), ["claude:b", "claude:a"], "in the order they started")
         XCTAssertEqual(model.targetPhase, .idle, "nothing beside the camera")
 
@@ -940,24 +1051,57 @@ final class AgentPlanTests: XCTestCase {
         app.agents.simulate(["hook_event_name": "Stop", "session_id": "b"])
         XCTAssertEqual(model.light.map(\.state), [.waiting, .working])
         app.agents.simulate(["hook_event_name": "Stop", "session_id": "a"])
+        XCTAssertEqual(model.light.map(\.state), [.waiting, .done], "green for as long as the message says so")
+        app.hud.dismiss()
         XCTAssertEqual(model.light, [NotchLightPart(id: "claude:b", state: .waiting)])
 
         for index in 0..<8 {
             app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "n\(index)", "cwd": "/code/n", "prompt": "go"])
         }
-        XCTAssertEqual(model.light.count, NotchModel.maxLightParts)
+        XCTAssertEqual(model.light.count, NotchScene.maxLightParts)
         XCTAssertTrue(model.light.contains { $0.state == .waiting }, "one that needs you keeps its part")
 
         app.previewNotchLight()
         XCTAssertEqual(model.light, NotchLightPart.sample, "a style just picked shows with samples")
+        XCTAssertEqual(model.light.count, 3)
         app.prefs.notchLight = .off
         XCTAssertEqual(model.light, [])
+    }
+
+    /// While the tour asks how the notch should look, the notch shows it with samples only.
+    @MainActor
+    func testTheTourShowsYourChoicesInTheNotch() {
+        let app = AppModel(defaults: .forTest())
+        let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1500, height: 900), notchWidth: 180, notchHeight: 32))
+        XCTAssertTrue(model.showsSetupBadge)
+        app.startShowcase()
+        XCTAssertEqual(model.targetPhase, .badge)
+        XCTAssertEqual(model.glanceBadge?.name, "web-app")
+        XCTAssertEqual(model.glanceBadge?.others, 1)
+        XCTAssertEqual(Set(model.light.map(\.state)), [.working, .waiting], "a part for each sample")
+        XCTAssertNil(model.sessionShown(at: 200), "there's no such session to open")
+
+        app.prefs.agentDisplay = .never
+        XCTAssertEqual(model.targetPhase, .idle, "not even what else would be there")
+        XCTAssertEqual(model.light.count, 2, "but the light")
+        app.prefs.notchLight = .off
+        XCTAssertEqual(model.light, [])
+
+        app.prefs.agentDisplay = .always
+        app.stopShowcase()
+        XCTAssertNil(model.scene.shown)
+
+        // On a Mac without a notch there's nothing to choose.
+        let tour = TourModel(hasNotch: false)
+        tour.step = .claude
+        XCTAssertEqual(tour.next, .awake)
+        XCTAssertEqual(TourModel(hasNotch: true).steps, TourStep.allCases)
     }
 
     @MainActor
     func testEveryLightStyleFitsUnderTheNotch() {
         for style in NotchLightStyle.allCases where style != .off {
-            for count in 1...NotchModel.maxLightParts {
+            for count in 1...NotchScene.maxLightParts {
                 let frames = NotchLight.frames(style: style, states: Array(repeating: .waiting, count: count), width: 175)
                 XCTAssertEqual(frames.count, count)
                 let all = frames.flatMap { $0 }
@@ -970,7 +1114,7 @@ final class AgentPlanTests: XCTestCase {
 
     @MainActor
     func testOwlsAreTheDefaultLookAndDotsCountTheWorkers() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let app = AppModel(defaults: defaults)
         let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1500, height: 900), notchWidth: 180, notchHeight: 32))
         app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": "/code/api", "prompt": "go"])
@@ -998,7 +1142,7 @@ final class AgentPlanTests: XCTestCase {
 final class DoneMessageTests: XCTestCase {
     @MainActor
     func testAFinishedTurnSaysHowLongItTook() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let hud = HUDCenter()
         let center = AgentCenter(prefs: Preferences(defaults: defaults), hud: hud)
         center.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": "/code/macos-sleep-cancel", "prompt": "test"])
@@ -1094,7 +1238,7 @@ final class AgentQuestionTests: XCTestCase {
 
     @MainActor
     func testAnsweringSettlesTheSession() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let defaults = UserDefaults.forTest()
         let center = AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
         center.simulate(["hook_event_name": "PermissionRequest", "session_id": "a", "cwd": "/code/app", "tool_name": "AskUserQuestion", "tool_input": input])
         let session = try XCTUnwrap(center.pendingApproval)
@@ -1108,8 +1252,7 @@ final class AgentQuestionTests: XCTestCase {
 
     @MainActor
     func testApprovalShortcutsAreOnlyRegisteredForTheRequestOnScreen() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
-        let app = AppModel(defaults: defaults)
+        let app = AppModel(defaults: .forTest())
         func isRegistered() -> [Bool] {
             ApprovalAction.allCases.map { app.hotKeys.isRegistered($0.shortcutName) }
         }
@@ -1149,20 +1292,80 @@ final class AgentQuestionTests: XCTestCase {
     func testTheCardGrowsWithItsQuestionsAndStopsAtALimit() {
         func height(_ input: [String: Any], tool: String = "AskUserQuestion") -> CGFloat {
             var session = AgentSession(id: "s", agent: .claude, cwd: "/a", state: .waiting, startedAt: .now, updatedAt: .now)
-            session.approval = PendingApproval(tool: tool, input: input)
+            session.requests = [.init(approval: PendingApproval(tool: tool, input: input), place: .notch)]
             return NotchModel.List.sessionCardHeight(for: session, listWidth: 476)
         }
         let one = height(["questions": [(input["questions"] as! [[String: Any]])[0]]])
         let two = height(input)
-        let many = height(["questions": Array(repeating: (input["questions"] as! [[String: Any]])[1], count: 4)])
+        let sections = (input["questions"] as! [[String: Any]])[1]
+        let four = height(["questions": Array(repeating: sections, count: 4)])
         XCTAssertGreaterThan(two, one)
-        XCTAssertLessThanOrEqual(many, 82 + 8 + 360 + 8 + 28)
+        XCTAssertEqual(four, two, "one question to a page, as tall as the tallest")
+        XCTAssertEqual(two, height(["questions": [sections]]) + 26 + 12, "the tabs, and room for the longest question")
+        let endless = ["question": "Which?", "options": (0..<30).map { ["label": "Option \($0)"] }] as [String: Any]
+        XCTAssertEqual(height(["questions": [endless]]), 82 + 8 + 440 + 8 + 28)
 
         let short = height(["command": "ls"], tool: "Bash")
         let long = height(["command": Array(repeating: "echo step", count: 8).joined(separator: "\n")], tool: "Bash")
         let huge = height(["command": Array(repeating: "echo step", count: 200).joined(separator: "\n")], tool: "Bash")
         XCTAssertGreaterThan(long, short + 80, "every line of a long command shows")
         XCTAssertLessThanOrEqual(huge, 82 + 8 + 20 + 15 + 6 + 220 + 8 + 30 + 8 + 28)
+    }
+
+    func testPagesGoRoundUntilEveryQuestionHasAnAnswer() {
+        let questions = AgentQuestion.questions(in: input) + [AgentQuestion(question: "When?", header: "", options: [.init(label: "Now", description: "")], multiSelect: false)]
+        var draft = QuestionDraft()
+        XCTAssertEqual(draft.nextPage(of: questions), 1)
+        XCTAssertNil(draft.nextPage(of: [questions[0]]), "a single question has no other")
+
+        // Going to the last one by its tab, the next is the first without an answer.
+        draft.page = 2
+        draft.pick("Now", for: questions[2])
+        XCTAssertEqual(draft.nextPage(of: questions), 0)
+        draft.page = 0
+        draft.pick("Minor", for: questions[0])
+        XCTAssertEqual(draft.nextPage(of: questions), 1)
+        draft.page = 1
+        draft.pick("Usage", for: questions[1])
+        XCTAssertNil(draft.nextPage(of: questions), "all answered: Submit")
+    }
+
+    func testPickingAndTypingReplaceEachOther() {
+        let questions = AgentQuestion.questions(in: input)
+        var draft = QuestionDraft()
+        draft.pick("Patch", for: questions[0])
+        draft.pick("Minor", for: questions[0])
+        XCTAssertEqual(draft.selections[questions[0].question], ["Minor"])
+        draft.type("2.0 beta", for: questions[0])
+        XCTAssertNil(draft.selections[questions[0].question])
+        XCTAssertTrue(draft.isAnswered(questions[0]))
+        draft.type("  ", for: questions[0])
+        XCTAssertFalse(draft.isAnswered(questions[0]))
+
+        // Several can go together, with an answer of your own.
+        draft.pick("Usage", for: questions[1])
+        draft.type("FAQ", for: questions[1])
+        draft.pick("Introduction", for: questions[1])
+        XCTAssertEqual(draft.selections[questions[1].question], ["Usage", "Introduction"])
+        draft.pick("Usage", for: questions[1])
+        XCTAssertEqual(draft.selections[questions[1].question], ["Introduction"])
+        XCTAssertEqual(draft.typed[questions[1].question], "FAQ")
+    }
+
+    @MainActor
+    func testPicksStayWhenTheNotchClosesForLater() throws {
+        let defaults = UserDefaults.forTest()
+        let center = AgentCenter(prefs: Preferences(defaults: defaults), hud: HUDCenter())
+        center.simulate(["hook_event_name": "PermissionRequest", "session_id": "a", "cwd": "/code/app", "tool_name": "AskUserQuestion", "tool_input": input])
+        let session = try XCTUnwrap(center.pendingApproval), approval = try XCTUnwrap(session.approval)
+        center.changeDraft(of: approval) {
+            $0.pick("Patch", for: approval.questions[0])
+            $0.page = 1
+        }
+        center.answerLater(session.id)
+        let draft = try XCTUnwrap(center.pendingApproval?.approval?.draft)
+        XCTAssertEqual(draft.page, 1)
+        XCTAssertTrue(draft.isAnswered(approval.questions[0]))
     }
 
     func testATypedAnswerGoesBackWithThePicks() {

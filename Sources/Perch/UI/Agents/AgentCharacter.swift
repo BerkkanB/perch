@@ -63,8 +63,23 @@ enum AgentCharacter: Hashable {
     /// Plays through once and stays on its last frame: asleep is asleep, with nothing to watch.
     var playsOnce: Bool { self == .manager(.idle) }
 
-    /// Draws `frame` at one pixel per pixel; the layer scales it up.
-    func image(of frame: Frame) -> CGImage? {
+    /// `frame` as letters, its parts laid over each other.
+    func grid(of frame: Frame) -> [String] {
+        var grid = Array(repeating: Array(repeating: Character("."), count: Self.columns), count: Self.rows)
+        for part in frame.parts {
+            for (row, line) in part.rows.enumerated() {
+                for (column, letter) in line.enumerated() where letter != "." {
+                    let (x, y) = (part.x + column, part.y + row)
+                    if (0..<Self.columns).contains(x), (0..<Self.rows).contains(y) { grid[y][x] = letter }
+                }
+            }
+        }
+        return grid.map { String($0) }
+    }
+
+    /// Draws `frame` at one pixel per pixel; the layer scales it up. A character of your own
+    /// (`pack`) brings colors for its letters.
+    func image(of frame: Frame, pack: CharacterPack? = nil) -> CGImage? {
         guard let context = CGContext(
             data: nil, width: Self.columns, height: Self.rows, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
@@ -73,7 +88,7 @@ enum AgentCharacter: Hashable {
             for part in frame.parts {
                 for (row, line) in part.rows.enumerated() {
                     for (column, letter) in line.enumerated() {
-                        guard let color = color(letter) else { continue }
+                        guard let color = pack?.color(letter) ?? color(letter) else { continue }
                         context.setFillColor(color.cgColor)
                         context.fill(CGRect(x: part.x + column, y: Self.rows - 1 - part.y - row, width: 1, height: 1))
                     }
@@ -84,9 +99,9 @@ enum AgentCharacter: Hashable {
     }
 }
 
-/// An animated character. Its frames are drawn once and flipped through by Core Animation in the
-/// window server, so it costs the app nothing while it moves. With Reduce Motion on it stands still.
-struct CharacterView: NSViewRepresentable {
+/// The owl, or the character of your own that takes its place. `AgentMark` shows this or the dots.
+struct CharacterView: View {
+    @Environment(AppModel.self) private var app: AppModel?
     let character: AgentCharacter
     let scale: CGFloat
 
@@ -96,8 +111,27 @@ struct CharacterView: NSViewRepresentable {
         self.scale = scale
     }
 
+    var body: some View {
+        OwlView(character, scale: scale, pack: app?.characterPack)
+    }
+}
+
+/// An animated character. Its frames are drawn once and flipped through by Core Animation in the
+/// window server, so it costs the app nothing while it moves. With Reduce Motion on it stands still.
+struct OwlView: NSViewRepresentable {
+    let character: AgentCharacter
+    let scale: CGFloat
+    /// Drawn from this instead of the owl.
+    let pack: CharacterPack?
+
+    init(_ character: AgentCharacter, scale: CGFloat = 1, pack: CharacterPack? = nil) {
+        self.character = character
+        self.scale = scale
+        self.pack = pack
+    }
+
     func makeNSView(context: Context) -> CharacterNSView { CharacterNSView() }
-    func updateNSView(_ view: CharacterNSView, context: Context) { view.show(character) }
+    func updateNSView(_ view: CharacterNSView, context: Context) { view.show(character, pack: pack) }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: CharacterNSView, context: Context) -> CGSize? {
         CGSize(width: AgentCharacter.size.width * scale, height: AgentCharacter.size.height * scale)
@@ -112,8 +146,14 @@ final class CharacterNSView: NSView {
         var duration: TimeInterval
     }
 
-    private static var films: [AgentCharacter: Film] = [:]
-    private var shown: AgentCharacter?
+    private struct Role: Hashable {
+        var character: AgentCharacter
+        var pack: CharacterPack?
+        var playsOnce: Bool { character.playsOnce }
+    }
+
+    private static var films: [Role: Film] = [:]
+    private var shown: Role?
     private let picture = CALayer()
 
     override init(frame: NSRect) {
@@ -140,9 +180,10 @@ final class CharacterNSView: NSView {
     // Clicks belong to the row it's in.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func show(_ character: AgentCharacter) {
-        guard character != shown else { return }
-        shown = character
+    func show(_ character: AgentCharacter, pack: CharacterPack? = nil) {
+        let role = Role(character: character, pack: pack)
+        guard role != shown else { return }
+        shown = role
         play()
     }
 
@@ -175,9 +216,13 @@ final class CharacterNSView: NSView {
         picture.add(flip, forKey: "film")
     }
 
-    private static func film(of character: AgentCharacter) -> Film {
-        if let film = films[character] { return film }
-        let frames = character.frames
+    private static func film(of role: Role) -> Film {
+        if let film = films[role] { return film }
+        // Each version of a character being worked on is a new one; don't keep them all.
+        if films.count > 80 { films = films.filter { $0.key.pack == nil } }
+        let ownFrames = role.pack?.frames(for: role.character)
+        let pack = ownFrames == nil ? nil : role.pack
+        let frames = ownFrames ?? role.character.frames
         let duration = frames.reduce(0) { $0 + $1.duration }
         var times: [NSNumber] = [0]
         var elapsed: TimeInterval = 0
@@ -185,8 +230,8 @@ final class CharacterNSView: NSView {
             elapsed += frame.duration
             times.append(NSNumber(value: min(1, elapsed / duration)))
         }
-        let film = Film(images: frames.compactMap(character.image), times: times, duration: duration)
-        films[character] = film
+        let film = Film(images: frames.compactMap { role.character.image(of: $0, pack: pack) }, times: times, duration: duration)
+        films[role] = film
         return film
     }
 }

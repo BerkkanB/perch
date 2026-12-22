@@ -1,7 +1,7 @@
 import AppKit
 import QuartzCore
 
-/// How the light under the closed notch looks, picked in Settings → General.
+/// How the light under the closed notch looks, picked in Settings → Notch.
 enum NotchLightStyle: String, CaseIterable {
     case off
     /// Soft pools of light, as if from behind the notch.
@@ -35,7 +35,7 @@ struct NotchLightPart: Equatable {
 }
 
 /// Draws the light under the notch: a part for each agent, side by side. One that works breathes
-/// slowly, one that needs you is larger and stays lit. `NotchCanvasView` keeps it behind the black
+/// slowly, one that needs you is larger and stays lit, as does one that's done. `NotchCanvasView` keeps it behind the black
 /// shape and tells it where that is.
 @MainActor
 final class NotchLight {
@@ -102,7 +102,7 @@ final class NotchLight {
             if known?.part.state != part.state {
                 for layer in layers {
                     tint(layer, NSColor(part.state.color), animated: known != nil && isVisible)
-                    breathe(layer, part.state != .waiting && !Motion.reduceMotion)
+                    breathe(layer, [.working, .background].contains(part.state) && !Motion.reduceMotion)
                 }
             }
             return (part, layers)
@@ -258,23 +258,22 @@ final class NotchLight {
     }
 
     /// Slowly dims and brightens `layer`, in step with every other part. The window server plays
-    /// it, at a low rate, as nothing moves.
+    /// it, ten small steps a second: nothing moves, so it looks the same as a smooth fade, which
+    /// had it draw the notch again 30 times a second for as long as an agent works.
     private func breathe(_ layer: CALayer, _ on: Bool) {
         guard on else {
             layer.removeAnimation(forKey: "breathe")
             return
         }
         guard layer.animation(forKey: "breathe") == nil else { return }
-        let breath = CABasicAnimation(keyPath: "opacity")
-        breath.fromValue = 1
-        breath.toValue = 0.4
-        breath.duration = 1.6
-        breath.autoreverses = true
+        let period = 3.2, steps = 32
+        let breath = CAKeyframeAnimation(keyPath: "opacity")
+        breath.values = (0..<steps).map { 0.7 + 0.3 * cos(2 * .pi * Double($0) / Double(steps)) }
+        breath.keyTimes = (0...steps).map { NSNumber(value: Double($0) / Double(steps)) }
+        breath.calculationMode = .discrete
+        breath.duration = period
         breath.repeatCount = .infinity
-        breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        let period = 2 * breath.duration
         breath.beginTime = (CACurrentMediaTime() / period).rounded(.down) * period
-        breath.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
         layer.add(breath, forKey: "breathe")
     }
 

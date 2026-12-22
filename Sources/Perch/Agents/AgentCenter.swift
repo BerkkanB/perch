@@ -20,8 +20,6 @@ final class AgentCenter {
     private(set) var leftovers: [BackgroundWork.Shell] = []
     /// The scripts being stopped, by process.
     private(set) var stopping: Set<Int32> = []
-    /// Requests you put off: they wait in the list, without opening the notch.
-    private var putOff: Set<UUID> = []
 
     var selectedSession: AgentSession? {
         selectedSessionID.flatMap { id in sessions.first { $0.id == id } }
@@ -33,6 +31,7 @@ final class AgentCenter {
     @ObservationIgnored private let hud: HUDCenter
     @ObservationIgnored private var server: AgentSocketServer?
     /// Permission requests kept open until they're answered, by approval id.
+    /// Exactly those in the sessions' `notchApprovals`; see `commit`.
     @ObservationIgnored private var held: [UUID: HeldRequest] = [:]
     @ObservationIgnored private var cleanupTimer: Timer?
     /// Looks for background shells while there are sessions: nothing announces that one ended.
@@ -63,10 +62,8 @@ final class AgentCenter {
 
     /// The request that opens the notch: the first you haven't put off.
     var openingApproval: AgentSession? {
-        sessions.first { session in session.approval.map { !putOff.contains($0.id) } ?? false }
+        sessions.first { $0.approval?.isPutOff == false }
     }
-
-    func isPutOff(_ approval: PendingApproval) -> Bool { putOff.contains(approval.id) }
 
     /// The sessions to stay awake for: any that work or have subagents, and as chosen in
     /// Settings, those with scripts that will end, with servers and monitors (which go on
@@ -75,7 +72,7 @@ final class AgentCenter {
         sessions.filter { session in
             session.state == .working
                 || !session.background.agents.isEmpty
-                || (session.shownState == .waiting && prefs.awakeForWaiting)
+                || (session.state == .waiting && prefs.awakeForWaiting)
                 || session.background.shells.contains { $0.isFinite ? prefs.awakeForScripts : prefs.awakeForServers }
         }
     }
@@ -87,7 +84,7 @@ final class AgentCenter {
         let names = displayNames
         let list = sessionsAtWork.map { session in
             let name = names[session.id] ?? session.project
-            switch session.shownState {
+            switch session.state {
             case .working: return name
             case .waiting: return "\(name) (waiting for you)"
             default: return session.background.counts.map { "\(name) (\($0))" } ?? name
@@ -98,27 +95,12 @@ final class AgentCenter {
 
     /// Sessions working or waiting for you, most important first. With none of those, the ones
     /// whose subagents or scripts are still running.
-    var activeSessions: [AgentSession] {
-        let active = sessions.filter { $0.shownState == .working || $0.shownState == .waiting }
+    var activeSessions: [AgentSession] { Self.active(sessions) }
+
+    nonisolated static func active(_ sessions: [AgentSession]) -> [AgentSession] {
+        let active = sessions.filter { $0.state == .working || $0.state == .waiting }
         guard active.isEmpty else { return active }
-        return sessions.filter { $0.shownState == .background }
-    }
-
-    /// The session whose state just changed (it asks, finishes, starts work): the collapsed notch
-    /// shows it for `spotlightSeconds`, whatever else waits, then goes back to the rest. A
-    /// finished one is gone from the notch after that.
-    private(set) var spotlightID: String?
-    @ObservationIgnored private var spotlightTask: Task<Void, Never>?
-    nonisolated static let spotlightSeconds: Double = 8
-
-    private func spotlight(_ sessionID: String) {
-        spotlightID = sessionID
-        spotlightTask?.cancel()
-        spotlightTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.spotlightSeconds))
-            guard !Task.isCancelled, self?.spotlightID == sessionID else { return }
-            self?.spotlightID = nil
-        }
+        return sessions.filter { $0.state == .background }
     }
 
     /// Where the connected setups list their running sessions. One that isn't connected sends no
@@ -139,6 +121,12 @@ final class AgentCenter {
         claude.updateInstalledHelperIfNeeded()
         claude.addMissingEventsIfNeeded()
         playSound = { NSSound(named: $0)?.play() }
+        observeChanges { [weak self] in
+            guard let self else { return }
+            _ = prefs.sessionOrder
+            // Outside the tracking closure, so only the setting is observed here.
+            DispatchQueue.main.async { self.sort() }
+        }
 
         do {
             try ClaudeCodeIntegration.ensurePerchDirectory()
@@ -149,9 +137,14 @@ final class AgentCenter {
             self.server = server
         } catch AgentSocketError.alreadyRunning {
             serverError = "Another copy of Perch is receiving agent events."
+            debugLog(.agents, "socket taken by another Perch")
         } catch {
             serverError = "Couldn't listen for agent events (\(error))."
+            debugLog(.agents, "socket failed", ["error": .error(error)])
         }
+        debugLog(.agents, "started", [
+            "setups": .number(claude.folders.count), "connected": .number(claude.connected.count), "listening": .flag(server != nil),
+        ])
         if claude.isConnected, server != nil { findRunningSessions() }
 
         // Sessions that crashed never send SessionEnd; drop them after a long quiet spell.
@@ -175,9 +168,10 @@ final class AgentCenter {
 
     /// Puts a request off: the notch closes, and the request stays in the list to answer there or
     /// in the agent's app.
-    func answerLater(_ sessionID: String) {
-        guard let approval = sessions.first(where: { $0.id == sessionID })?.approval else { return }
-        putOff.insert(approval.id)
+    func answerLater(_ sessionID: String, request: UUID? = nil) {
+        guard let approval = approval(request, of: sessionID) else { return }
+        change(sessionID) { $0.updateRequest(approval.id) { $0.isPutOff = true } }
+        debugLog(.agents, "request put off", ["session": .tag(sessionID)])
     }
 
     /// Ends a background script with everything it started.
@@ -190,11 +184,21 @@ final class AgentCenter {
         }
     }
 
+    /// What an answer is for. A button gives the `request` it was drawn for: another may have come
+    /// up in its place by the time of the click. Without one, it's the one up now.
+    private func approval(_ request: UUID?, of sessionID: String) -> PendingApproval? {
+        let session = sessions.first { $0.id == sessionID }
+        guard let request else { return session?.approval }
+        return session?.notchApprovals.first { $0.id == request }
+    }
+
     /// Answers the waiting permission request. Denying Claude's questions skips them. `reply` is
     /// what you typed for Claude to do instead.
-    func decide(_ sessionID: String, allow: Bool, reply: String? = nil) {
-        guard let index = sessions.firstIndex(where: { $0.id == sessionID }),
-              let approval = sessions[index].approval else { return }
+    func decide(_ sessionID: String, request: UUID? = nil, allow: Bool, reply: String? = nil) {
+        guard let approval = approval(request, of: sessionID) else { return }
+        debugLog(.agents, "request decided", [
+            "session": .tag(sessionID), "allow": .flag(allow), "typed": .flag(reply != nil), "held": .flag(held[approval.id] != nil),
+        ])
         if let request = held.removeValue(forKey: approval.id) {
             let message = if let reply {
                 "The user doesn't want this and says: \(reply)"
@@ -206,26 +210,33 @@ final class AgentCenter {
                 ? Self.permissionReply(allow: true, updatedInput: request.input)
                 : Self.permissionReply(allow: false, message: message))
         }
-        settle(index, activity: allow ? "Approved" : approval.questions.isEmpty ? "Denied" : "Skipped")
+        change(sessionID) { $0.settle(approval.id, activity: allow ? "Approved" : approval.questions.isEmpty ? "Denied" : "Skipped") }
+    }
+
+    /// Picks, types or turns the page in Claude's questions, without sending anything yet.
+    func changeDraft(of approval: PendingApproval, _ change: (inout QuestionDraft) -> Void) {
+        guard let id = session(asking: approval.id) else { return }
+        self.change(id) { $0.updateRequest(approval.id) { change(&$0.draft) } }
+    }
+
+    /// The session with that request in the notch.
+    private func session(asking approvalID: UUID) -> String? {
+        sessions.first { $0.notchApprovals.contains { $0.id == approvalID } }?.id
     }
 
     /// Answers Claude's questions: `selections` maps each question's text to the labels picked,
     /// `typed` to an answer of your own.
-    func answer(_ sessionID: String, selections: [String: Set<String>], typed: [String: String] = [:]) {
-        guard let index = sessions.firstIndex(where: { $0.id == sessionID }),
-              let approval = sessions[index].approval, !approval.questions.isEmpty else { return }
+    func answer(_ sessionID: String, request: UUID? = nil, selections: [String: Set<String>], typed: [String: String] = [:]) {
+        guard let approval = approval(request, of: sessionID), !approval.questions.isEmpty else { return }
+        debugLog(.agents, "questions answered", [
+            "session": .tag(sessionID), "questions": .number(approval.questions.count), "typed": .number(typed.count),
+            "held": .flag(held[approval.id] != nil),
+        ])
         if let request = held.removeValue(forKey: approval.id) {
             let input = Self.answeredInput(request.input, questions: approval.questions, selections: selections, typed: typed)
             request.reply.send(Self.permissionReply(allow: true, updatedInput: input))
         }
-        settle(index, activity: "Answered")
-    }
-
-    private func settle(_ index: Int, activity: String) {
-        sessions[index].approval = nil
-        sessions[index].state = sessions[index].isTurnOver ? .done : .working
-        sessions[index].activity = activity
-        sort()
+        change(sessionID) { $0.settle(approval.id, activity: "Answered") }
     }
 
     /// The hook's reply to a permission request.
@@ -257,25 +268,54 @@ final class AgentCenter {
     /// Leaves the decision to the agent's own prompt in its terminal, and brings that forward.
     func answerInApp(_ sessionID: String) {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
-        clearApproval(of: sessionID)
+        debugLog(.agents, "answer in app", ["session": .tag(sessionID), "desktop app": .flag(session.appSessionID != nil)])
+        change(sessionID) { session in
+            for approval in session.notchApprovals { session.leaveToApp(approval.id) }
+        }
         TerminalJumper.jump(to: session)
     }
 
     func jump(to sessionID: String) {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
+        debugLog(.agents, "open session", ["session": .tag(sessionID), "desktop app": .flag(session.appSessionID != nil)])
         TerminalJumper.jump(to: session)
     }
 
     /// Sets aside the question a session's turn ended with.
     func dismissQuestion(of sessionID: String) {
-        guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        sessions[index].question = nil
-        sort()
+        change(sessionID) { $0.question = nil }
     }
 
     func dismiss(_ sessionID: String) {
-        clearApproval(of: sessionID)
-        sessions.removeAll { $0.id == sessionID }
+        guard let old = sessions.first(where: { $0.id == sessionID }) else { return }
+        commit(nil, replacing: old)
+    }
+
+    // MARK: Changing a session
+
+    /// Changes a session you know of. Every change goes through here or `handle`.
+    private func change(_ sessionID: String, _ change: (inout AgentSession) -> Void) {
+        guard let old = sessions.first(where: { $0.id == sessionID }) else { return }
+        var new = old
+        change(&new)
+        guard new != old else { return }
+        commit(new, replacing: old)
+    }
+
+    /// The one place where the list of sessions changes, so whatever hangs on a session follows it:
+    /// requests that are gone let go of their hooks, and news that isn't true any more goes.
+    private func commit(_ new: AgentSession?, replacing old: AgentSession?) {
+        let kept = Set(new?.notchApprovals.map(\.id) ?? [])
+        for approval in old?.notchApprovals ?? [] where !kept.contains(approval.id) {
+            held.removeValue(forKey: approval.id)?.reply.send(nil)
+        }
+        if let id = old?.id, let index = sessions.firstIndex(where: { $0.id == id }) {
+            if let new { sessions[index] = new } else { sessions.remove(at: index) }
+        } else if let new {
+            sessions.append(new)
+        }
+        if let id = new?.id ?? old?.id { hud.sessionChanged(id, to: new) }
+        sort()
     }
 
     // MARK: Events
@@ -300,19 +340,15 @@ final class AgentCenter {
         }
     }
 
-    private func handle(event: [String: Any], environment: [String: String], reply: AgentReply) {
-        guard let name = event["hook_event_name"] as? String,
-              let rawID = event["session_id"] as? String
-        else {
+    private func handle(event payload: [String: Any], environment: [String: String], reply: AgentReply) {
+        guard let event = ClaudeEvent.read(payload, environment: environment) else {
             reply.send(nil)
             return
         }
-        let id = "claude:\(rawID)"
-        log.info("\(name, privacy: .public) session \(rawID.prefix(8), privacy: .public)")
-        let tool = event["tool_name"] as? String ?? "Tool"
-        let input = event["tool_input"] as? [String: Any] ?? [:]
-
-        if name == "SessionEnd" {
+        let id = event.sessionID
+        let name = payload["hook_event_name"] as? String ?? ""
+        if case .sessionEnded = event.kind {
+            debugLog(.agents, "event", ["name": .event(name), "session": .tag(id)])
             dismiss(id)
             // Its scripts may go on without it.
             scanBackgroundSoon()
@@ -320,160 +356,57 @@ final class AgentCenter {
             return
         }
 
-        var session = sessions.first { $0.id == id } ?? AgentSession(
-            id: id, agent: .claude, cwd: event["cwd"] as? String ?? "",
-            state: .idle, startedAt: .now, updatedAt: .now
-        )
-        if let cwd = event["cwd"] as? String, !cwd.isEmpty { session.cwd = cwd }
-        if !environment.isEmpty { session.terminal = TerminalInfo(environment: environment) }
-        if let pid = environment["agent_pid"].flatMap(Int32.init) { session.processID = pid }
-        session.updatedAt = .now
-        let wasWaiting = session.shownState == .waiting
-        let stateBefore = sessions.first { $0.id == id }?.shownState
-
-        /// The subagent this event is about or from; nil for the main conversation.
-        let agentID = (event["agent_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-
-        // A later event from whoever asked means the request was settled elsewhere (in the
-        // terminal, say). Other agents of the session carry on meanwhile.
-        if name != "PermissionRequest", name != "Notification", let approval = session.approval, approval.agentID == agentID {
-            held.removeValue(forKey: approval.id)?.reply.send(nil)
-            session.approval = nil
+        let old = sessions.first { $0.id == id }
+        var new = old ?? AgentSession(id: id, agent: event.agent, cwd: "")
+        var keepsReplyOpen = false
+        if case .asked(let approval) = event.kind, asksInNotch(terminal: event.terminal ?? new.terminal) {
+            keepsReplyOpen = true
+            held[approval.id] = HeldRequest(reply: reply, input: payload["tool_input"] as? [String: Any] ?? [:])
+            reply.onHangUp { [weak self] in
+                Task { @MainActor in self?.requestAbandoned(approval.id) }
+            }
         }
-
-        // Subagents use tools after the turn has ended, too; that doesn't make it a turn again.
-        if agentID == nil, ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"].contains(name) {
-            session.isTurnOver = false
-        }
-        let busyState: AgentSession.State = session.isTurnOver ? .done : .working
-
-        var keepReplyOpen = false
-        switch name {
-        case "SessionStart":
-            session.state = .idle
-            session.activity = nil
-            session.isTurnOver = true
-            // Compacting starts the session anew in the middle of things; the rest starts empty.
-            if event["source"] as? String != "compact" {
-                session.background = BackgroundWork()
-                session.plan = nil
-                // Resuming leaves the question open; a new or cleared session has none.
-                if event["source"] as? String != "resume" { session.question = nil }
-            }
-        case "SubagentStart":
-            if let agentID { session.background.start(agentID, type: event["agent_type"] as? String) }
-        case "SubagentStop":
-            if let agentID { session.background.agents[agentID] = nil }
-        case "UserPromptSubmit":
-            // What Claude Code sends by itself, such as "<task-notification>" when background work
-            // ends, isn't your prompt.
-            if let prompt = event["prompt"] as? String, !TranscriptTail.isFromClaudeCode(prompt) {
-                session.lastPrompt = ToolDescription.firstLine(prompt, limit: 300)
-            }
-            // A message sent while it works doesn't end the plan it's working through.
-            if session.state != .working, session.state != .waiting { session.plan = nil }
-            session.question = nil
-            session.isTurnOver = false
-            session.state = .working
-            session.turnStartedAt = .now
-            session.activity = "Thinking…"
-            session.glance = AgentGlance(symbol: nil, text: "thinking")
-            // The session may have a name by now.
-            scanBackgroundSoon()
-        case "PreToolUse":
-            session.state = busyState
-            if let agentID {
-                let activity = ToolDescription.activity(tool: tool, input: input)
-                session.background.update(agentID, type: event["agent_type"] as? String, activity: activity)
-            } else if tool == "Agent" || tool == "Task" {
-                session.background.ask(input)
-            }
-            if tool == "Monitor" || input["run_in_background"] as? Bool == true {
-                session.background.expect(input, isMonitor: tool == "Monitor")
-                scanBackgroundSoon()
-            }
-            if AgentPlan.isPlanTool(tool) {
-                if agentID == nil {
-                    session.plan = AgentPlan.updating(session.plan, tool: tool, input: input)
-                    if AgentPlan.isWrapUp(tool) { session.question = TurnQuestion(wrapUp: input) }
-                }
-            } else if busyState == .working {
-                session.activity = ToolDescription.activity(tool: tool, input: input)
-                session.glance = ToolDescription.glance(tool: tool, input: input)
-            }
-        case "PostToolUse", "PostToolUseFailure":
-            session.state = busyState
-        case "PermissionRequest":
-            if let old = session.approval { held.removeValue(forKey: old.id)?.reply.send(nil) }
-            if asksInNotch(terminal: session.terminal) {
-                let approval = PendingApproval(tool: tool, input: input, agentID: agentID)
-                session.approval = approval
-                held[approval.id] = HeldRequest(reply: reply, input: input)
-                keepReplyOpen = true
-                let requestID = approval.id
-                reply.onHangUp { [weak self] in
-                    Task { @MainActor in self?.requestAbandoned(requestID) }
-                }
-            }
-            session.state = .waiting
-            session.activity = ToolDescription.activity(tool: tool, input: input)
-        case "Notification":
-            if event["notification_type"] as? String == "permission_prompt" {
-                session.state = .waiting
-            } else if event["notification_type"] as? String == "idle_prompt" {
-                session.state = session.state == .done ? .done : .idle
-                session.isTurnOver = true
-                session.plan = nil
-                scanBackgroundSoon()
-            }
-        case "Stop":
-            session.state = .done
-            session.isTurnOver = true
-            session.activity = nil
-            session.glance = nil
-            session.plan = nil
-            session.background.turnEnded()
-            session.background.reconcile(stopEvent: event, looksUpShells: session.processID != nil)
-            // A request of a subagent that isn't running any more has nobody waiting for it.
-            if let approval = session.approval, let asker = approval.agentID,
-               event["background_tasks"] != nil, session.background.agents[asker] == nil {
-                held.removeValue(forKey: approval.id)?.reply.send(nil)
-                session.approval = nil
-            }
-            scanBackgroundSoon()
-            // Not done yet while its subagents run: it picks up again when they report back.
-            // With a question it needs you, which says more than that it's done.
-            if session.background.agents.isEmpty, session.question == nil {
-                if prefs.agentShowsFinished, prefs.notchShowsHUD {
-                    let elapsed = session.turnStartedAt.map { Date.now.timeIntervalSince($0) }
-                    hud.show(.done(session.title ?? session.project, after: elapsed), for: HUDMessage.doneSeconds)
-                }
-                // Not while you're looking at it.
-                if !isInFront(session.terminal), !prefs.agentDoneSound.isEmpty { playSound(prefs.agentDoneSound) }
-            }
-        case "StopFailure":
-            session.state = .idle
-            session.isTurnOver = true
-            session.activity = "Stopped with an error"
-            session.plan = nil
-            scanBackgroundSoon()
-        default:
-            break
-        }
-        // Still waiting for you, whatever its other agents did.
-        if session.approval != nil { session.state = .waiting }
-        if session.shownState == .waiting, !wasWaiting, !prefs.agentAskSound.isEmpty { playSound(prefs.agentAskSound) }
-        session.orderedAt = Self.orderedAt(after: session.orderedAt, stateChanged: session.shownState != stateBefore)
-        if session.shownState != stateBefore { spotlight(id) }
-
-        if let index = sessions.firstIndex(where: { $0.id == id }) {
-            sessions[index] = session
-        } else {
-            sessions.append(session)
-        }
-        sort()
+        new.apply(event, asksInNotch: keepsReplyOpen)
+        new.orderedAt = Self.orderedAt(after: new.orderedAt, stateChanged: new.state != old?.state)
+        debugLog(.agents, "event", [
+            "name": .event(name), "source": .source(payload["source"] as? String), "session": .tag(id), "agent": .tag(event.agentID),
+            "tool": .tool(payload["tool_name"] as? String),
+            "from": .state(old?.state), "to": .state(new.state), "asks": .flag(new.approval != nil),
+            "subagents": .number(new.background.agents.count), "scripts": .number(new.background.shells.count),
+        ])
+        commit(new, replacing: old)
+        tell(new, was: old?.state, event)
+        if event.changesProcesses { scanBackgroundSoon() }
         watchBackground()
-        if !keepReplyOpen { reply.send(nil) }
+        if !keepsReplyOpen { reply.send(nil) }
+    }
+
+    /// Says what's new about a session after an event: beside the camera, and with a sound.
+    private func tell(_ session: AgentSession, was old: AgentSession.State?, _ event: AgentEvent) {
+        // Not done yet while its subagents or scripts run: it picks up again when they report back.
+        // With a question it needs you, which says more than that it's done.
+        if case .turnEnded = event.kind, session.isAllDone {
+            tellFinished(session)
+            return
+        }
+        guard session.state != old else { return }
+        if session.state == .waiting, !prefs.agentAskSound.isEmpty { playSound(prefs.agentAskSound) }
+        // Its last subagent reporting back isn't the end: the session goes on with what it found.
+        guard prefs.agentDisplay != .never, session.state != .done else { return }
+        hud.tell(News(rank: session.state == .waiting ? .needsYou : .update, session: session, seconds: Double(prefs.agentEventSeconds)))
+    }
+
+    /// Says "Done", once for each time a turn ends.
+    private func tellFinished(_ session: AgentSession) {
+        change(session.id) { $0.untoldFinish = nil }
+        let showsSessions = prefs.agentDisplay != .never
+        let message = prefs.agentShowsFinished && prefs.notchShowsHUD ? HUDMessage.done(session) : nil
+        if message != nil || showsSessions {
+            let seconds = showsSessions ? Double(prefs.agentEventSeconds) : HUDMessage.doneSeconds
+            hud.tell(News(rank: .finished, session: session, message: message, seconds: seconds))
+        }
+        // Not while you're looking at it.
+        if !isInFront(session.terminal), !prefs.agentDoneSound.isEmpty { playSound(prefs.agentDoneSound) }
     }
 
     // MARK: Background work
@@ -488,23 +421,24 @@ final class AgentCenter {
 
     /// Adds the sessions that were already running, which may be quiet for a long time.
     private func findRunningSessions() {
-        for entry in RunningSessions.read(from: connectedSessionFolders) where !sessions.contains(where: { $0.id == "claude:\(entry.id)" }) {
+        for entry in RunningSessions.read(from: connectedSessionFolders) where !sessions.contains(where: { $0.id == ClaudeEvent.sessionID(entry.id) }) {
             var session = AgentSession(
-                id: "claude:\(entry.id)", agent: .claude, cwd: entry.cwd,
-                state: entry.isBusy ? .working : .idle, startedAt: entry.startedAt, updatedAt: entry.activeAt
+                id: ClaudeEvent.sessionID(entry.id), agent: .claude, cwd: entry.cwd,
+                turn: entry.isBusy ? .running : .none, startedAt: entry.startedAt, updatedAt: entry.activeAt
             )
             session.title = entry.title
             session.orderedAt = entry.activeAt
             session.processID = entry.pid
             session.appSessionID = entry.appSessionID
-            session.isTurnOver = !entry.isBusy
             if entry.isDesktopApp {
                 session.terminal = TerminalInfo(environment: ["__CFBundleIdentifier": "com.anthropic.claudefordesktop"])
             }
-            sessions.append(session)
+            commit(session, replacing: nil)
             readTranscript(of: entry.id)
+            debugLog(.agents, "found running session", [
+                "session": .tag(session.id), "busy": .flag(entry.isBusy), "desktop app": .flag(entry.isDesktopApp),
+            ])
         }
-        sort()
         Task { await scanBackground() }
     }
 
@@ -512,37 +446,33 @@ final class AgentCenter {
     private func readTranscript(of rawID: String) {
         Task {
             let tail = await Task.detached(priority: .utility) { TranscriptTail.read(sessionID: rawID) }.value
-            guard let tail, let index = sessions.firstIndex(where: { $0.id == "claude:\(rawID)" }),
-                  // Its own events, if any came meanwhile, know better.
-                  sessions[index].lastPrompt == nil
-            else { return }
-            sessions[index].lastPrompt = tail.lastPrompt
-            if sessions[index].isTurnOver { sessions[index].question = tail.question }
-            sort()
+            guard let tail else { return }
+            change(ClaudeEvent.sessionID(rawID)) { session in
+                // Its own events, if any came meanwhile, know better.
+                guard session.lastPrompt == nil else { return }
+                session.lastPrompt = tail.lastPrompt
+                if session.turn != .running { session.question = tail.question }
+            }
         }
     }
 
     /// Takes over what Claude Code says about its sessions: their names, and that one is idle after
     /// all. A turn you interrupt ends without an event.
     private func readSessionFiles() {
-        let entries = Dictionary(RunningSessions.read(from: connectedSessionFolders).map { ("claude:\($0.id)", $0) }, uniquingKeysWith: { $1 })
-        for index in sessions.indices {
-            guard let entry = entries[sessions[index].id] else { continue }
-            if let title = entry.title, title != sessions[index].title { sessions[index].title = title }
-            if let id = entry.appSessionID, id != sessions[index].appSessionID { sessions[index].appSessionID = id }
-            if entry.isIdle, sessions[index].updatedAt < .now.addingTimeInterval(-15) { turnEndedUnannounced(index) }
+        for entry in RunningSessions.read(from: connectedSessionFolders) {
+            change(ClaudeEvent.sessionID(entry.id)) { session in
+                if let title = entry.title { session.title = title }
+                if let id = entry.appSessionID { session.appSessionID = id }
+                if entry.isIdle, session.updatedAt < .now.addingTimeInterval(-15) { endUnannounced(&session) }
+            }
         }
     }
 
-    /// The session turns out not to be busy, though no event said so: it was interrupted, or its
-    /// process is gone.
-    private func turnEndedUnannounced(_ index: Int) {
-        let state = sessions[index].state
-        guard state == .working || (state == .waiting && sessions[index].approval == nil) else { return }
-        sessions[index].state = .idle
-        sessions[index].isTurnOver = true
-        sessions[index].plan = nil
-        sessions[index].orderedAt = .now
+    private func endUnannounced(_ session: inout AgentSession) {
+        let state = session.state
+        guard session.endUnannounced() else { return }
+        session.orderedAt = .now
+        debugLog(.agents, "turn ended without an event", ["session": .tag(session.id), "was": .state(state)])
     }
 
     private func watchBackground() {
@@ -562,6 +492,7 @@ final class AgentCenter {
         // Not in tests and snapshots, whose sessions are made up.
         guard server != nil else { return }
         readSessionFiles()
+        let lookedAt = Date.now
         guard let table = await BackgroundShells.table() else { return }
         let pids = Set(sessions.compactMap(\.processID))
         var found = table.shells(under: pids)
@@ -573,17 +504,9 @@ final class AgentCenter {
         for pid in found.keys { for index in found[pid]!.indices { addPorts(&found[pid]![index]) } }
         for index in left.indices { addPorts(&left[index]) }
 
-        for index in sessions.indices {
-            guard let pid = sessions[index].processID, pids.contains(pid) else { continue }
-            var background = sessions[index].background
-            if let shells = found[pid] {
-                background.update(shells: shells, isTurnOver: sessions[index].isTurnOver)
-            } else {
-                background = BackgroundWork()
-                turnEndedUnannounced(index)
-            }
-            if sessions[index].isTurnOver { background.forgetSilentAgents() }
-            if background != sessions[index].background { sessions[index].background = background }
+        for session in sessions {
+            guard let pid = session.processID, pids.contains(pid) else { continue }
+            takeOver(shells: found[pid], in: session.id, lookedAt: lookedAt)
         }
 
         let known = leftovers
@@ -595,6 +518,7 @@ final class AgentCenter {
             )
         }
         if nowLeft != leftovers { leftovers = nowLeft }
+        settleFinished()
         scriptProcesses = [:]
         let background = Set(sessions.flatMap(\.background.shells).compactMap(\.pid))
         for pid in (found.values.joined().filter { background.contains($0.pid) } + left).flatMap(\.tree) {
@@ -602,6 +526,30 @@ final class AgentCenter {
         }
         sort()
         watchBackground()
+    }
+
+    /// Takes over the shells found under a session's process at `lookedAt`, nil when that's gone, and
+    /// says "Done" if they were all it waited for.
+    private func takeOver(shells: [BackgroundShells.Found]?, in id: String, lookedAt: Date, now: Date = .now) {
+        guard let old = sessions.first(where: { $0.id == id }) else { return }
+        change(id) { session in
+            if let shells {
+                session.background.update(shells: shells, isTurnOver: session.turn != .running, lookedAt: lookedAt)
+            } else {
+                session.background = BackgroundWork()
+                session.untoldFinish = nil
+                endUnannounced(&session)
+            }
+            if session.turn != .running { session.background.forgetSilentAgents() }
+            // Given up on, not done.
+            if session.background.agents.count < old.background.agents.count { session.untoldFinish = nil }
+            guard session.background != old.background else { return }
+            debugLog(.agents, "background changed", [
+                "session": .tag(id), "subagents": .number(session.background.agents.count),
+                "scripts": .number(session.background.shells.count), "process gone": .flag(shells == nil),
+            ])
+        }
+        if let new = sessions.first(where: { $0.id == id }), new.finishIsDue(since: old, now: now) { tellFinished(new) }
     }
 
     /// Whether a permission request waits in the notch. Not while you're already in the app the
@@ -618,20 +566,9 @@ final class AgentCenter {
     /// The hook that brought a request is gone, so an answer wouldn't get anywhere. The agent's
     /// own prompt may still be open, unless the turn is over.
     private func requestAbandoned(_ requestID: UUID) {
-        held.removeValue(forKey: requestID)?.reply.send(nil)
-        guard let index = sessions.firstIndex(where: { $0.approval?.id == requestID }) else { return }
-        sessions[index].approval = nil
-        if sessions[index].isTurnOver { sessions[index].state = .done }
-        sort()
-    }
-
-    private func clearApproval(of sessionID: String) {
-        guard let index = sessions.firstIndex(where: { $0.id == sessionID }),
-              let approval = sessions[index].approval else { return }
-        held.removeValue(forKey: approval.id)?.reply.send(nil)
-        sessions[index].approval = nil
-        sessions[index].state = sessions[index].isTurnOver ? .done : .working
-        sort()
+        guard let id = session(asking: requestID) else { return }
+        debugLog(.agents, "request abandoned by its hook", ["session": .tag(id)])
+        change(id) { $0.leaveToApp(requestID) }
     }
 
     /// Sessions move up at most this often while they only carry on.
@@ -643,13 +580,10 @@ final class AgentCenter {
         stateChanged || now.timeIntervalSince(previous) >= reorderAfter ? now : previous
     }
 
-    /// Those waiting for you first, then the rest; the latest event first within each.
+    /// In the order picked in Settings.
     private func sort() {
-        let sorted = sessions.sorted {
-            let asks = ($0.shownState == .waiting, $1.shownState == .waiting)
-            if asks.0 != asks.1 { return asks.0 }
-            return $0.orderedAt != $1.orderedAt ? $0.orderedAt > $1.orderedAt : $0.id < $1.id
-        }
+        let order = prefs.sessionOrder
+        let sorted = sessions.sorted { order.puts($0, above: $1) }
         if sorted != sessions { sessions = sorted }
         let cutoff = Date.now.addingTimeInterval(-Self.foldAfter)
         let old = Set(sessions.filter { Self.isAtRest($0) && $0.updatedAt < cutoff }.map(\.id))
@@ -658,7 +592,7 @@ final class AgentCenter {
 
     /// Nothing runs in it and it asks nothing.
     nonisolated static func isAtRest(_ session: AgentSession) -> Bool {
-        session.shownState == .done || session.shownState == .idle
+        session.state == .done || session.state == .idle
     }
 
     /// The sessions the list writes out, and how many it leaves to "+5 more".
@@ -667,10 +601,16 @@ final class AgentCenter {
     }
 
     nonisolated static func listed(_ sessions: [AgentSession], old: Set<String>, showsAll: Bool) -> (shown: [AgentSession], hidden: Int) {
+        let limit = showsAll ? maxListed : 4
         // Always at least one, however old.
-        let shown = showsAll
-            ? Array(sessions.prefix(maxListed))
-            : Array(sessions.enumerated().filter { $0.offset == 0 || !old.contains($0.element.id) }.map(\.element).prefix(4))
+        var shown = showsAll ? sessions : sessions.enumerated().filter { $0.offset == 0 || !old.contains($0.element.id) }.map(\.element)
+        if shown.count > limit {
+            // Orders other than "Needs you first" can put one that waits for you far down; it
+            // still isn't left out. The rest give way from the bottom.
+            let room = max(0, limit - shown.filter { $0.state == .waiting }.count)
+            let others = Set(shown.filter { $0.state != .waiting }.prefix(room).map(\.id))
+            shown = Array(shown.filter { $0.state == .waiting || others.contains($0.id) }.prefix(limit))
+        }
         return (shown, sessions.count - shown.count)
     }
 
@@ -707,9 +647,24 @@ final class AgentCenter {
         Self.displayNames(for: sessions)
     }
 
+    /// "Done" is news for this long. Then the session only waits for your next prompt.
+    nonisolated static let doneFor: TimeInterval = 5 * 60
+
+    func settleFinished(now: Date = .now) {
+        // Not before it was told: its last script may have ended just now, long after the turn.
+        for session in sessions
+        where session.state == .done && session.untoldFinish == nil && now.timeIntervalSince(session.updatedAt) >= Self.doneFor {
+            change(session.id) { $0.forgetFinish() }
+        }
+    }
+
     private func removeStaleSessions() {
+        settleFinished()
         let cutoff = Date().addingTimeInterval(-8 * 60 * 60)
-        sessions.removeAll { Self.isStale($0, before: cutoff) }
+        let stale = sessions.filter { Self.isStale($0, before: cutoff) }
+        guard !stale.isEmpty else { return }
+        stale.forEach { commit(nil, replacing: $0) }
+        debugLog(.agents, "stale sessions dropped", ["count": .number(stale.count)])
     }
 
     /// Quiet since `cutoff`, with nothing running and nothing for you to answer.
@@ -731,10 +686,17 @@ final class AgentCenter {
     }
 
     func simulate(title: String? = nil, shells: [BackgroundWork.Shell], in sessionID: String, leftovers: [BackgroundWork.Shell] = []) {
-        guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        sessions[index].title = title
-        sessions[index].background.shells = shells
+        change(sessionID) {
+            $0.title = title
+            $0.background.shells = shells
+        }
         self.leftovers = leftovers
+    }
+
+    /// A look at the processes that found `shells` under the session's.
+    func simulate(found shells: [BackgroundShells.Found], in sessionID: String, now: Date) {
+        takeOver(shells: shells, in: sessionID, lookedAt: now, now: now)
+        settleFinished()
     }
 
     func simulateUsage(_ usage: AgentUsage) {

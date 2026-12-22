@@ -26,11 +26,15 @@ struct TagChip: View {
 struct StatsLine: View {
     @Environment(AppModel.self) private var app
     var fontSize: CGFloat = 12.5
+    /// Beside Claude's limits, leaves the battery to the menu bar until it runs low.
+    var isBrief = false
     var onSettings: (() -> Void)?
 
     var body: some View {
         let primary = app.primary
         let power = app.power
+        let hasUsage = app.agents.usage?.isCurrent() == true
+        let isLow = !power.isCharging && (power.batteryLevel ?? 100) < 20
 
         HStack(spacing: 10) {
             if let usage = app.agents.usage, usage.isCurrent() {
@@ -49,15 +53,17 @@ struct StatsLine: View {
                 }
             }
 
-            separator
+            if !isBrief || !hasUsage || isLow {
+                separator
 
-            if let level = power.batteryLevel {
-                reading("bat", "\(level)%", color: batteryColor(level), extra: batteryExtra)
-            } else {
-                reading("power", "ac", color: Palette.good, extra: nil)
+                if let level = power.batteryLevel {
+                    reading("bat", "\(level)%", color: batteryColor(level), extra: batteryExtra)
+                } else {
+                    reading("power", "ac", color: Palette.good, extra: nil)
+                }
             }
 
-            if app.agents.usage?.isCurrent() != true {
+            if !hasUsage {
                 separator
                 reading("temp", power.thermalState.label.lowercased(), color: thermalColor, extra: nil)
             }
@@ -156,6 +162,8 @@ private struct AwakeValue: View {
 /// then the other switches, StandBy and Sleep as tiles, three per row.
 struct ControlsSection: View {
     @Environment(AppModel.self) private var app
+    /// Low tiles without their second line, as in the notch.
+    var isCompact = false
 
     var body: some View {
         VStack(spacing: NotchModel.List.controlsGap) {
@@ -172,7 +180,8 @@ struct ControlsSection: View {
                         title: module.title,
                         status: Self.status(of: module),
                         tint: module.tint,
-                        isOn: module.isOn
+                        isOn: module.isOn,
+                        isCompact: isCompact
                     ) {
                         Task { await module.toggle(source: .ui) }
                     }
@@ -184,6 +193,7 @@ struct ControlsSection: View {
                     status: app.prefs.standbyRequiresAuth ? "Touch ID" : "Open",
                     tint: Palette.sleep,
                     isOn: false,
+                    isCompact: isCompact,
                     action: app.openStandBy
                 )
                 .help("A full-screen clock with your agents")
@@ -193,6 +203,7 @@ struct ControlsSection: View {
                     status: "Now",
                     tint: Palette.sleep,
                     isOn: false,
+                    isCompact: isCompact,
                     action: app.sleepNow
                 )
                 .help(app.stayAwake.isOn ? "Turns Stay Awake off and puts the Mac to sleep" : "Puts the Mac to sleep")
@@ -473,42 +484,59 @@ private struct StopRingButton: View {
 }
 
 /// A Control Center–style tile: a round symbol (filled with the tint while on), a title and a
-/// short state. The whole tile is one button.
+/// short state. The whole tile is one button. A compact one is the symbol and title alone.
 struct ControlTile: View {
     let symbol: String
     let title: String
     let status: String
     let tint: Color
     let isOn: Bool
+    var isCompact = false
     let action: () -> Void
 
     @State private var isHovered = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: isCompact ? 11 : 14, style: .continuous)
 
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isOn ? Color.white : Color.white.opacity(0.85))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(isOn ? tint : Color.white.opacity(0.1)))
-                    .contentTransition(.symbolEffect(.replace))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Ink.primary)
-                    Text(status)
-                        .font(.system(size: 11))
-                        .foregroundStyle(isOn ? tint : Ink.secondary)
-                        .monospacedDigit()
+            Group {
+                if isCompact {
+                    HStack(spacing: 7) {
+                        Image(systemName: symbol)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(isOn ? tint : Ink.secondary)
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(title)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(isOn ? Ink.primary : Color.white.opacity(0.8))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: symbol)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isOn ? Color.white : Color.white.opacity(0.85))
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(isOn ? tint : Color.white.opacity(0.1)))
+                            .contentTransition(.symbolEffect(.replace))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Ink.primary)
+                            Text(status)
+                                .font(.system(size: 11))
+                                .foregroundStyle(isOn ? tint : Ink.secondary)
+                                .monospacedDigit()
+                        }
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 10)
-            .frame(height: NotchModel.List.tileHeight)
+            .frame(height: isCompact ? NotchModel.List.compactTileHeight : NotchModel.List.tileHeight)
             .background(shape.fill(isOn ? tint.opacity(0.16) : Color.white.opacity(isHovered ? 0.09 : 0.06)))
             .overlay(shape.strokeBorder(isOn ? tint.opacity(0.35) : Color.white.opacity(0.05), lineWidth: 0.5))
             .contentShape(shape)
@@ -526,10 +554,12 @@ struct ControlTile: View {
 /// its pane in System Settings, Memory opens Activity Monitor, and Network lists today's apps.
 struct SystemReadings: View {
     @Environment(AppModel.self) private var app
+    /// Only what is about to run out.
+    var onlyCritical = false
 
     var body: some View {
         HStack(spacing: NotchModel.List.tileSpacing) {
-            if let storage = app.system.storage {
+            if let storage = app.system.storage, !onlyCritical || storage.level == .critical {
                 GaugeTile(
                     symbol: "internaldrive.fill",
                     title: "Storage",
@@ -542,7 +572,7 @@ struct SystemReadings: View {
                     action: openStorageSettings
                 )
             }
-            if let memory = app.system.memory {
+            if let memory = app.system.memory, !onlyCritical || memory.pressure == .critical {
                 GaugeTile(
                     symbol: "memorychip.fill",
                     title: "Memory",
@@ -555,7 +585,7 @@ struct SystemReadings: View {
                     action: openActivityMonitor
                 )
             }
-            if let usage = app.system.dataUsage {
+            if let usage = app.system.dataUsage, !onlyCritical {
                 GaugeTile(
                     symbol: "arrow.up.arrow.down",
                     title: "Network",

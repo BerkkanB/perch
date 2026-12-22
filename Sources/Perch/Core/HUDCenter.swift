@@ -25,27 +25,66 @@ struct HUDMessage: Equatable, Identifiable {
     static let doneSeconds = 3.5
 }
 
+extension HUDMessage {
+    /// For the turn `session` just finished.
+    static func done(_ session: AgentSession) -> HUDMessage {
+        .done(session.title ?? session.project, after: session.turnStartedAt.map { session.updatedAt.timeIntervalSince($0) })
+    }
+}
+
+/// Everything the closed notch says for a moment goes through here, one at a time. `NewsQueue`
+/// has the rules; this gives it the time.
 @MainActor
 @Observable
 final class HUDCenter {
-    private(set) var current: HUDMessage?
+    /// What's up now.
+    private(set) var news: News?
 
-    @ObservationIgnored private var dismissTask: Task<Void, Never>?
+    var current: HUDMessage? { news?.message }
 
-    /// Shows `message`, replacing any current one. 1.5 s is long enough to read a short HUD
+    @ObservationIgnored private var queue = NewsQueue()
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    /// Whether there's a place to show it; what can't be seen mustn't keep the rest waiting.
+    @ObservationIgnored var canShow: (News) -> Bool = { _ in true }
+
+    /// Shows `message`, replacing any other message. 1.5 s is long enough to read a short HUD
     /// (Boring Notch uses the same); each new message restarts the clock.
-    func show(_ message: HUDMessage, for seconds: Double = 1.5) {
-        current = message
-        dismissTask?.cancel()
-        dismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            self?.current = nil
-        }
+    ///
+    /// Pass `keep` for one that comes only once, at a moment when others are likely too: they
+    /// wait until it has had its time.
+    func show(_ message: HUDMessage, for seconds: Double = 1.5, keep: Bool = false) {
+        tell(News(message: message, seconds: seconds, isKept: keep))
+    }
+
+    /// Shows `news` when it's its turn.
+    func tell(_ news: News) {
+        guard canShow(news) else { return }
+        queue.add(news, now: .now)
+        update()
+    }
+
+    /// Takes back what isn't true any more of a session.
+    func sessionChanged(_ id: String, to session: AgentSession?) {
+        guard !queue.isEmpty else { return }
+        queue.sessionChanged(id, to: session, now: .now)
+        update()
     }
 
     func dismiss() {
-        dismissTask?.cancel()
-        current = nil
+        queue.clear()
+        update()
+    }
+
+    private func update() {
+        if news != queue.current { news = queue.current }
+        timer?.cancel()
+        timer = queue.nextChange.map { change in
+            Task { [weak self] in
+                try? await Task.sleep(until: change, clock: .continuous)
+                guard !Task.isCancelled, let self else { return }
+                queue.advance(now: .now)
+                update()
+            }
+        }
     }
 }

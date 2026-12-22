@@ -21,6 +21,7 @@ final class NotchController {
     private var hoverTask: Task<Void, Never>?
     private var exitWatcher: Timer?
     private var screenObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
 
     init(app: AppModel) {
         self.app = app
@@ -31,15 +32,31 @@ final class NotchController {
     }
 
     func start() {
+        app.hud.canShow = { [weak model] in model?.canShow($0) ?? false }
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.rebuild() }
         }
+        // For the notch not answering over full-screen apps: is it on the Space you moved to?
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, DebugLog.shared.isEnabled else { return }
+                debugLog(.notch, "space changed", [
+                    "full-screen app": .flag(Self.frontAppIsFullScreen),
+                    "hot zone here": .flag(self.hotZone?.isOnActiveSpace ?? false), "hot zone visible": .flag(self.hotZone?.isVisible ?? false),
+                    "notch here": .flag(self.canvas?.isOnActiveSpace ?? false),
+                ])
+            }
+        }
 
         observeChanges { [weak self] in
             guard let self else { return }
             _ = app.prefs.notchEnabled
+            // The panel is as big as the widest notch.
+            _ = app.prefs.notchWing
             // Outside the tracking closure, so only the setting is observed here.
             DispatchQueue.main.async { self.rebuild() }
         }
@@ -64,7 +81,7 @@ final class NotchController {
             let light = model.light
             let lightStyle = app.prefs.notchLight
             let busyAgents = app.agents.activeSessions.count
-            let doneMessage = app.hud.current.flatMap { $0.isDone ? $0.id : nil }
+            let doneMessage = model.scene.message.flatMap { $0.isDone ? $0.id : nil }
             DispatchQueue.main.async {
                 self.rotateGlance(busyAgents > 1)
                 if target == .badge, target == self.shownPhase, badgeWidth != self.shownBadgeWidth {
@@ -161,6 +178,7 @@ final class NotchController {
 
     func expand() {
         guard canvas != nil, model.geometry.hasNotch, !model.isExpanded else { return }
+        debugLog(.notch, "open")
         app.refreshAll()
         model.isExpanded = true
     }
@@ -179,6 +197,10 @@ final class NotchController {
     /// looks continuous.
     private func show(_ target: NotchModel.Phase) {
         guard target != shownPhase else { return }
+        debugLog(.notch, "phase", [
+            "from": .state(shownPhase), "to": .state(target), "session": .tag(model.scene.shown?.session.id),
+            "shown as": .state(model.scene.shown?.state), "news": .state(app.hud.news?.rank), "setup": .flag(model.showsSetupBadge),
+        ])
         shownPhase = target
         transition?.cancel()
         updateMouseHandling(for: target)
@@ -303,6 +325,10 @@ final class NotchController {
         }
 
         transition?.cancel()
+        debugLog(.notch, "rebuilt", [
+            "has notch": .flag(screen.safeAreaInsets.top > 0), "screens": .number(NSScreen.screens.count),
+            "width": .points(screen.frame.width),
+        ])
         model.geometry = NotchGeometry(screen: screen)
         shownPhase = model.targetPhase
 
@@ -377,7 +403,12 @@ final class NotchController {
     /// session in its app, without the notch opening on the way.
     private func clicked(at offset: CGFloat) {
         hoverTask?.cancel()
-        guard shownPhase == .badge, let session = model.sessionShown(at: offset) else {
+        let session = [.badge, .hud].contains(shownPhase) ? model.sessionShown(at: offset) : nil
+        debugLog(.notch, "click", [
+            "side": offset > 0 ? .word("right") : .word("left"), "offset": .points(offset), "phase": .state(shownPhase),
+            "opens session": .tag(session?.id), "active space": .flag(hotZone?.isOnActiveSpace ?? false),
+        ])
+        guard let session else {
             expand()
             return
         }
@@ -390,10 +421,28 @@ final class NotchController {
     /// Resting the pointer on the notch does nothing until then.
     private var hoverIgnoredUntil = Date.distantPast
 
+    /// Whether the app in front fills the screen in its own Space, as Chrome or Slack in full screen
+    /// do: no menu bar, for the debug log. Read from the window list, which needs no permission.
+    private static var frontAppIsFullScreen: Bool {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        return windows.contains { info in
+            guard (info[kCGWindowOwnerPID as String] as? Int32) == pid, (info[kCGWindowLayer as String] as? Int) == 0,
+                  let bounds = info[kCGWindowBounds as String] as? [String: CGFloat] else { return false }
+            return bounds["Y"] == 0 && bounds["Height"] == screen.frame.height && bounds["Width"] == screen.frame.width
+        }
+    }
+
     // MARK: Hover
 
     private func hoverChanged(_ inside: Bool) {
         hoverTask?.cancel()
+        debugLog(.notch, "hover", [
+            "inside": .flag(inside), "open": .flag(model.isExpanded), "ignored": .flag(Date.now < hoverIgnoredUntil),
+            "active space": .flag(hotZone?.isOnActiveSpace ?? false), "full-screen app": .flag(Self.frontAppIsFullScreen),
+        ])
         guard !model.isExpanded, model.geometry.hasNotch, Date.now >= hoverIgnoredUntil else { return }
         swell(inside)
         guard inside, app.prefs.notchExpandsOnHover else { return }

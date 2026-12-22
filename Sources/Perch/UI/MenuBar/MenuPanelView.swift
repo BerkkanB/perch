@@ -20,6 +20,16 @@ struct MenuPanelView: View {
                 .padding(.top, 12)
                 .padding(.bottom, Layout.statsGap)
 
+            if let update = app.updates.offered {
+                UpdateRow(update: update)
+                SectionDivider()
+            }
+            // The notch has a card for this, but not every Mac has a notch.
+            if app.needsSetup {
+                ActionRow(symbol: "bird.fill", title: "Finish setting up Perch", tint: Palette.warning, action: app.openTour)
+                SectionDivider()
+            }
+
             AgentsSection()
 
             ControlsSection()

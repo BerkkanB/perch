@@ -29,9 +29,14 @@ struct BackgroundWork: Equatable {
         var memory: Int64 = 0
         /// Watches for something rather than getting something done.
         var isMonitor = false
+        /// Claude Code says it runs, and the next look at the processes will find it or not.
+        var isExpected = false
 
         /// It should come to an end by itself, unlike a server or a monitor.
         var isFinite: Bool { ports.isEmpty && !isMonitor }
+
+        /// It will end, and Perch will see that. Of one without a process nothing says so.
+        var isAwaited: Bool { isFinite && (pid != nil || isExpected) }
 
         /// ":3000 · 240 MB"
         var usage: String {
@@ -120,13 +125,15 @@ struct BackgroundWork: Equatable {
 
     /// Takes over `background_tasks` from a Stop event, the complete list of what outlives the
     /// turn. Claude Code versions too old to send it change nothing. With `looksUpShells`, the
-    /// process table says which shells run, and this only names them.
+    /// process table says which shells run. This names them, and lists those not found yet until
+    /// the next look.
     mutating func reconcile(stopEvent event: [String: Any], looksUpShells: Bool = false) {
         guard let tasks = event["background_tasks"] as? [[String: Any]] else { return }
         let finished: Set<String> = ["completed", "failed", "killed", "stopped", "cancelled"]
         let known = agents
         agents = [:]
         shells = looksUpShells ? shells.filter { $0.pid != nil } : []
+        var unlisted = shells.map { Self.letters(BackgroundShells.script(in: $0.command)) }
         for task in tasks {
             if let status = task["status"] as? String, finished.contains(status) { continue }
             let what = [task["description"], task["name"], task["command"], task["agent_type"]].lazy
@@ -142,19 +149,26 @@ struct BackgroundWork: Equatable {
             case "shell", "monitor":
                 let isMonitor = task["type"] as? String == "monitor"
                 expect(task, isMonitor: isMonitor)
-                if !looksUpShells || task["command"] == nil {
-                    shells.append(Shell(task: what ?? "script", isMonitor: isMonitor))
+                var shell = Shell(task: what ?? "script", isMonitor: isMonitor)
+                if looksUpShells, let command = task["command"] as? String {
+                    let key = Self.key(command)
+                    if let index = unlisted.firstIndex(where: { $0.hasPrefix(key) }) {
+                        unlisted.remove(at: index)
+                        continue
+                    }
+                    shell.isExpected = true
                 }
+                shells.append(shell)
             default:
                 continue
             }
         }
     }
 
-    /// Takes over the shells found under the agent's process. While a turn runs, its own commands
-    /// are among them: only those known to be in the background count, and those that have run for
-    /// longer than a turn's own command may (10 minutes).
-    mutating func update(shells found: [BackgroundShells.Found], isTurnOver: Bool) {
+    /// Takes over the shells found under the agent's process at `lookedAt`. While a turn runs, its
+    /// own commands are among them: only those known to be in the background count, and those that
+    /// have run for longer than a turn's own command may (10 minutes).
+    mutating func update(shells found: [BackgroundShells.Found], isTurnOver: Bool, lookedAt: Date = .now) {
         let known = shells
         shells = found.compactMap { process in
             let letters = Self.letters(process.script)
@@ -170,7 +184,10 @@ struct BackgroundWork: Equatable {
                 memory: process.memory,
                 isMonitor: command?.isMonitor ?? old?.isMonitor ?? false
             )
-        } + known.filter { $0.pid == nil }
+        } + known.filter {
+            // Reading the processes takes a moment, so this look may be from before it was listed.
+            $0.pid == nil && !($0.isExpected && $0.startedAt < lookedAt)
+        }
     }
 
     /// What to look for in a process's letters: the start of the command's first line.
@@ -200,10 +217,7 @@ enum BackgroundShells {
         var memory: Int64 = 0
         var ports: [Int] = []
 
-        /// The agent's command, past the shell setup before it.
-        var script: String {
-            command.range(of: "eval '").map { String(command[$0.upperBound...]) } ?? command
-        }
+        var script: String { BackgroundShells.script(in: command) }
 
         /// What to call it: the command without what follows it, or any leading `cd` and variables.
         var title: String {
@@ -226,6 +240,11 @@ enum BackgroundShells {
             }
             return ToolDescription.firstLine(text, limit: 200)
         }
+    }
+
+    /// The agent's command in a process's command line, past the shell setup before it.
+    static func script(in command: String) -> String {
+        command.range(of: "eval '").map { String(command[$0.upperBound...]) } ?? command
     }
 
     /// The processes at one moment, from `ps`.

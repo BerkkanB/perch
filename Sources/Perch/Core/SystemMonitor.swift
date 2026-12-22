@@ -65,6 +65,11 @@ final class SystemMonitor {
         storage != nil || memory != nil || dataUsage != nil
     }
 
+    /// The disk is nearly full or memory has run out.
+    var isCritical: Bool {
+        storage?.level == .critical || memory?.pressure == .critical
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         dataCounter = defaults.data(forKey: Self.dataCounterKey)

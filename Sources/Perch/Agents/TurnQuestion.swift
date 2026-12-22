@@ -39,8 +39,10 @@ struct TranscriptTail: Equatable {
     /// Every configuration folder's, for sessions run with another `CLAUDE_CONFIG_DIR` too.
     static var projects: [URL] { ClaudeConfigs.all().map { $0.appendingPathComponent("projects") } }
 
-    /// Reads the end of the session's transcript, which can be very long.
-    static func read(sessionID: String, in projects: [URL] = projects, bytes: UInt64 = 400_000) -> TranscriptTail? {
+    /// Reads the end of the session's transcript, which can be very long. After hours of work or a
+    /// few pictures your last prompt is megabytes back, so it reads further until it finds one, up
+    /// to `most`.
+    static func read(sessionID: String, in projects: [URL] = projects, bytes: UInt64 = 400_000, most: UInt64 = 8_000_000) -> TranscriptTail? {
         let folders = projects.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
         let files = folders.map { $0.appendingPathComponent("\(sessionID).jsonl") }
         guard let file = files.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
@@ -48,9 +50,15 @@ struct TranscriptTail: Equatable {
               let size = try? handle.seekToEnd()
         else { return nil }
         defer { try? handle.close() }
-        try? handle.seek(toOffset: size > bytes ? size - bytes : 0)
-        guard let data = try? handle.readToEnd() else { return nil }
-        return TranscriptTail(lines: data)
+        var length = min(bytes, size)
+        while true {
+            try? handle.seek(toOffset: size - length)
+            guard let data = try? handle.read(upToCount: Int(length)) else { return nil }
+            let tail = TranscriptTail(lines: data)
+            let next = min(length * 4, most, size)
+            if tail.lastPrompt != nil || next <= length { return tail }
+            length = next
+        }
     }
 
     init(lines data: Data) {
@@ -72,7 +80,8 @@ struct TranscriptTail: Equatable {
                 guard let text = blocks.first(where: { $0["type"] as? String == "text" })?["text"] as? String else { continue }
                 // Any message moves the conversation on; only your own is a prompt to show.
                 question = nil
-                if entry["isMeta"] as? Bool != true, !Self.isFromClaudeCode(text) {
+                // Neither is the summary a long session goes on from.
+                if entry["isMeta"] as? Bool != true, entry["isCompactSummary"] as? Bool != true, !Self.isFromClaudeCode(text) {
                     lastPrompt = ToolDescription.firstLine(text, limit: 300)
                 }
             default:

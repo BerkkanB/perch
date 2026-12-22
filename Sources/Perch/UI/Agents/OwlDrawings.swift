@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// The owls' parts and moves. The grid is 16×14; the body stands on columns 3–12, with the wings
@@ -76,6 +77,11 @@ extension AgentCharacter {
     ], x: 2, y: 5)
     private static let screenLegs = Part(rows: ["SS....SS", "SS....SS"], x: 4, y: 12)
     private static let cursor = Part(rows: ["GGG"], x: 7, y: 9)
+
+    /// The owl standing still with nothing in its wings, for an icon.
+    static let portrait: CGImage? = AgentCharacter.manager(.working).image(
+        of: Frame(parts: [feet, body, glasses, beak, tie, leftWing, rightWing], duration: 0)
+    )
 
     // MARK: Moves
 

@@ -117,7 +117,7 @@ final class AutoOffTimerTests: XCTestCase {
     private var defaults: UserDefaults!
 
     override func setUp() {
-        defaults = UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)")
+        defaults = .forTest()
     }
 
     func testFiresAndClears() async throws {

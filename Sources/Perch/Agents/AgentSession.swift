@@ -1,21 +1,8 @@
 import AppKit
 import Foundation
 
-/// One coding agent session, built up from its hook events.
+/// One coding agent session, built up from its events. SessionState.swift says how they change it.
 struct AgentSession: Identifiable, Equatable {
-    enum State: Equatable {
-        /// Started, or waiting for your next prompt.
-        case idle
-        /// Thinking or using tools.
-        case working
-        /// Needs your approval.
-        case waiting
-        /// Finished its last turn.
-        case done
-        /// Finished its turn, with subagents or shells still running. Only ever a `shownState`.
-        case background
-    }
-
     /// `source:session_id`, e.g. `claude:1f3a…`.
     let id: String
     let agent: AgentKind
@@ -25,21 +12,25 @@ struct AgentSession: Identifiable, Equatable {
     var activity: String?
     /// The same, shortened for beside the notch: a symbol and the file or command.
     var glance: AgentGlance?
-    var state: State
-    var startedAt: Date
-    var updatedAt: Date
+    var turn = Turn.none {
+        didSet { if turn != .finished { untoldFinish = nil } }
+    }
+    /// When its turn ended, until "Done" has been said for it. Nil once nobody needs to be told.
+    var untoldFinish: Date?
+    /// Everyone in it who waits for your answer, the first to ask first.
+    var requests: [Request] = []
+    var startedAt = Date.now
+    var updatedAt = Date.now
     /// Where it goes in the list: its last event, taken at most every 10 s while nothing changes,
     /// so a busy session doesn't jump to the top at every tool call.
     var orderedAt = Date.now
     /// When you sent the prompt it's working on, for "Done 4m".
     var turnStartedAt: Date?
     var terminal: TerminalInfo?
-    var approval: PendingApproval?
     /// Its task list for this turn, if it keeps one.
     var plan: AgentPlan?
     var background = BackgroundWork()
-    /// The main conversation's turn ended, though its subagents may still send events.
-    var isTurnOver = false    /// The agent's own process, to look for its background shells under.
+    /// The agent's own process, to look for its background shells under.
     var processID: Int32?
     /// The session's name in Claude Code.
     var title: String?
@@ -54,21 +45,26 @@ struct AgentSession: Identifiable, Equatable {
     /// The session in the Claude app, to open it there.
     var appSessionID: String?
 
-    /// `state`, or once the turn is over, `.waiting` when it ended with a question and
-    /// `.background` when work goes on.
-    var shownState: State {
-        guard state == .done || state == .idle else { return state }
-        if question != nil { return .waiting }
-        return background.isEmpty ? state : .background
+    /// One at work and one that asks, for the notch to show while you choose how it looks.
+    static let samples = [
+        AgentSession(id: "sample:web-app", agent: .claude, cwd: "/web-app", glance: AgentGlance(symbol: "pencil", text: "login.swift"), turn: .running, startedAt: .distantPast),
+        AgentSession(id: "sample:backend", agent: .claude, cwd: "/backend", turn: .running, requests: [Request(approval: nil, place: .app)], startedAt: .distantPast + 60),
+    ]
+
+    /// The question it ended its turn with, when that's what it waits with.
+    var openQuestion: TurnQuestion? {
+        state == .waiting && requests.isEmpty ? question : nil
     }
 
-    /// What the collapsed notch shows for this session.
-    var badgeGlance: AgentGlance {
-        switch shownState {
+    var badgeGlance: AgentGlance { badgeGlance(as: state) }
+
+    /// What the collapsed notch shows for this session in `state`.
+    func badgeGlance(as state: State) -> AgentGlance {
+        switch state {
         case .background: AgentGlance(symbol: background.agents.isEmpty ? "terminal" : "person.2", text: background.counts ?? "working")
-        case .waiting where approval == nil && state != .waiting:
-            AgentGlance(symbol: "questionmark.bubble.fill", text: question?.question ?? "asks you")
-        case .waiting where approval?.questions.isEmpty == false: AgentGlance(symbol: "questionmark.bubble.fill", text: "asks you")
+        case .waiting where openQuestion != nil:
+            AgentGlance(symbol: "questionmark.bubble.fill", text: openQuestion?.question ?? "asks you")
+        case .waiting where asked?.questions.isEmpty == false: AgentGlance(symbol: "questionmark.bubble.fill", text: "asks you")
         case .waiting: AgentGlance(symbol: "hand.raised.fill", text: "needs you")
         case .done: AgentGlance(symbol: "checkmark", text: "done")
         case .idle: AgentGlance(symbol: "pause.fill", text: "idle")
@@ -77,15 +73,21 @@ struct AgentSession: Identifiable, Equatable {
     }
 
     /// The line under the prompt: what it's doing, or its state.
-    var statusText: String {
-        switch shownState {
+    var statusText: String { statusText(as: state) }
+
+    func statusText(as state: State) -> String {
+        switch state {
         case .background: background.summary ?? "Working in the background"
-        case .waiting where state != .waiting: "Finished, with a question for you"
+        case .waiting where openQuestion != nil: "Finished, with a question for you"
         case .waiting:
-            if let questions = approval?.questions, !questions.isEmpty {
-                questions.count == 1 ? "Has a question for you" : "Has \(questions.count) questions for you"
+            if let asked {
+                switch asked.questions.count {
+                case 0: "Needs approval · \(asked.tool)"
+                case 1: "Has a question for you"
+                default: "Has \(asked.questions.count) questions for you"
+                }
             } else {
-                approval.map { "Needs approval · \($0.tool)" } ?? "Needs your approval"
+                "Needs your approval"
             }
         case .working:
             [activity ?? "Working…", background.counts].compactMap { $0 }.joined(separator: " · ")
@@ -124,6 +126,10 @@ struct PendingApproval: Equatable {
     var questions: [AgentQuestion]
     /// The subagent asking; nil for the main conversation.
     var agentID: String?
+    /// Your answers so far. They stay when the notch closes before you're done.
+    var draft = QuestionDraft()
+    /// You said "Later": it waits in the list, without opening the notch.
+    var isPutOff = false
 
     init(tool: String, input: [String: Any], agentID: String? = nil) {
         self.tool = tool
@@ -165,6 +171,45 @@ struct AgentQuestion: Equatable {
                 multiSelect: item["multiSelect"] as? Bool ?? false
             )
         }
+    }
+}
+
+/// Answers being picked for Claude's questions, shown one to a page.
+struct QuestionDraft: Equatable {
+    /// The question on screen.
+    var page = 0
+    /// Each question's text, with the labels picked for it.
+    private(set) var selections: [String: Set<String>] = [:]
+    /// Each question's text, with an answer of your own.
+    private(set) var typed: [String: String] = [:]
+
+    func isAnswered(_ question: AgentQuestion) -> Bool {
+        selections[question.question]?.isEmpty == false
+            || typed[question.question]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    /// The next question without an answer, going round from the one on screen; nil when no other
+    /// is left.
+    func nextPage(of questions: [AgentQuestion]) -> Int? {
+        guard questions.count > 1 else { return nil }
+        return (1..<questions.count).map { (page + $0) % questions.count }.first { !isAnswered(questions[$0]) }
+    }
+
+    // With one answer to give, picking an option and typing your own replace each other.
+    mutating func pick(_ label: String, for question: AgentQuestion) {
+        guard question.multiSelect else {
+            selections[question.question] = [label]
+            typed[question.question] = nil
+            return
+        }
+        selections[question.question, default: []].formSymmetricDifference([label])
+    }
+
+    mutating func type(_ text: String, for question: AgentQuestion) {
+        // Text fields also write their value back when they lose focus.
+        guard text != typed[question.question] ?? "" else { return }
+        typed[question.question] = text
+        if !question.multiSelect, !text.isEmpty { selections[question.question] = nil }
     }
 }
 

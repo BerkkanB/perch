@@ -52,10 +52,16 @@ final class ClaudeCodeIntegration {
             settings = Self.addingPerch(to: settings, helperPath: Self.helperURL.path)
             try Self.writeSettings(settings, in: folder)
             lastError = nil
+            debugLog(.setup, "connected", ["standard folder": .flag(Self.isStandard(folder))])
         } catch {
             lastError = error.localizedDescription
+            debugLog(.setup, "connect failed", ["standard folder": .flag(Self.isStandard(folder)), "error": .error(error)])
         }
         refresh()
+    }
+
+    private static func isStandard(_ folder: URL) -> Bool {
+        folder.standardizedFileURL == ClaudeConfigs.standard.standardizedFileURL
     }
 
     func disconnect(_ folder: URL = ClaudeConfigs.standard) {
@@ -67,9 +73,12 @@ final class ClaudeCodeIntegration {
             settings = Self.removingPerch(from: settings, restoringStatusLine: chained?.trimmingCharacters(in: .whitespacesAndNewlines))
             try Self.writeSettings(settings, in: folder)
             try? FileManager.default.removeItem(at: chain)
+            try ClaudeSkill.remove(from: folder)
             lastError = nil
+            debugLog(.setup, "disconnected", ["standard folder": .flag(Self.isStandard(folder))])
         } catch {
             lastError = error.localizedDescription
+            debugLog(.setup, "disconnect failed", ["standard folder": .flag(Self.isStandard(folder)), "error": .error(error)])
         }
         refresh()
     }
@@ -91,8 +100,10 @@ final class ClaudeCodeIntegration {
             do {
                 try backUp(folder)
                 try Self.writeSettings(Self.addingHooks(for: missing, to: settings, helperPath: Self.helperURL.path), in: folder)
+                debugLog(.setup, "added missing hooks", ["count": .number(missing.count)])
             } catch {
                 lastError = error.localizedDescription
+                debugLog(.setup, "adding missing hooks failed", ["error": .error(error)])
             }
         }
         refresh()

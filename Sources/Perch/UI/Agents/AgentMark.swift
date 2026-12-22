@@ -39,12 +39,17 @@ struct AgentMark: View {
             CharacterView(character)
         case .dots:
             // In the lists as wide as an owl, so the text beside it stays lined up.
-            dots.frame(width: size == .notch ? nil : AgentCharacter.size.width)
+            AgentDots(character: character, size: size).frame(width: size == .notch ? nil : AgentCharacter.size.width)
         }
     }
+}
 
-    @ViewBuilder
-    private var dots: some View {
+/// The dots themselves, whatever look is picked: Settings shows them to choose from.
+struct AgentDots: View {
+    let character: AgentCharacter
+    let size: AgentMark.Size
+
+    var body: some View {
         switch character {
         case .worker:
             DotMatrix(tint: AgentSession.State.background.color, dot: 2.5, gap: 1.25)

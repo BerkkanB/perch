@@ -8,6 +8,12 @@ struct PerchMark: View {
     /// Leaves the standard macOS icon margin around the tile.
     var iconMargin = false
 
+    /// Perch's orange, from the icon.
+    static let orange = LinearGradient(
+        colors: [Color(red: 1.0, green: 0.74, blue: 0.27), Color(red: 1.0, green: 0.47, blue: 0.0)],
+        startPoint: .top, endPoint: .bottom
+    )
+
     var body: some View {
         let tile = iconMargin ? size * 0.805 : size
         let corner = tile * 0.225
@@ -15,10 +21,7 @@ struct PerchMark: View {
 
         ZStack {
             squircle
-                .fill(LinearGradient(
-                    colors: [Color(red: 1.0, green: 0.74, blue: 0.27), Color(red: 1.0, green: 0.47, blue: 0.0)],
-                    startPoint: .top, endPoint: .bottom
-                ))
+                .fill(Self.orange)
 
             Sun(tile: tile)
                 .shadow(color: Color(red: 0.6, green: 0.2, blue: 0).opacity(0.25), radius: tile * 0.02, y: tile * 0.012)

@@ -94,7 +94,7 @@ struct AgentSessionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Self.lineSpacing) {
             HStack(spacing: Layout.cardIndent - AgentCharacter.size.width) {
-                AgentMark(.manager(session.shownState), size: .card)
+                AgentMark(.manager(session.state), size: .card)
                     .frame(height: 22)
                 MarqueeText(name, color: Ink.primary, size: 16)
                 Spacer(minLength: 8)
@@ -113,7 +113,7 @@ struct AgentSessionCard: View {
                 }
                 MarqueeText(
                     session.statusText,
-                    color: session.shownState == .idle ? Ink.secondary : session.shownState.color,
+                    color: session.state == .idle ? Ink.secondary : session.state.color,
                     size: 13
                 )
             }
@@ -125,7 +125,7 @@ struct AgentSessionCard: View {
                     .padding(.leading, Layout.cardIndent)
                     .padding(.top, 8 - Self.lineSpacing)
                     .transition(.opacity)
-            } else if session.shownState == .waiting, let question = session.question {
+            } else if let question = session.openQuestion {
                 TurnQuestionBox(session: session, question: question)
                     .padding(.leading, Layout.cardIndent)
                     .padding(.top, 8 - Self.lineSpacing)
@@ -135,15 +135,14 @@ struct AgentSessionCard: View {
         .padding(.horizontal, Layout.rowInset)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(rowFill).padding(StateGlow.inset))
-        .background(StateGlow(state: session.shownState, cornerRadius: 14))
+        .background(SessionBackground(state: session.state, fill: rowFill, cornerRadius: 14))
         .contentShape(Rectangle())
         .onTapGesture { app.sessionClicked(session) }
         .allowsHitTesting(isInteractive || session.approval != nil)
         .onHover { isHovered = $0 }
         .animation(Motion.hover, value: isHovered)
-        .animation(.easeInOut(duration: 0.2), value: session.shownState)
-        .help(session.shownState == .waiting ? "Answer in \(session.terminal?.appName ?? "its terminal")" : "Show its agents and steps")
+        .animation(.easeInOut(duration: 0.2), value: session.state)
+        .help(session.state == .waiting ? "Answer in \(session.terminal?.appName ?? "its terminal")" : "Show its agents and steps")
     }
 
     private var rowFill: Color {
@@ -190,45 +189,54 @@ struct AgentSessionRow: View {
 
     var body: some View {
         HStack(spacing: Layout.cardIndent - AgentCharacter.size.width) {
-            AgentMark(.manager(session.shownState), size: .row)
+            AgentMark(.manager(session.state), size: .row)
             MarqueeText(name, color: Color.white.opacity(0.88), size: 15)
             Spacer(minLength: 8)
             GlanceLabel(session: session)
+            // The button takes the age's place under the pointer.
             AgeText(since: session.ageFrom)
                 .fixedSize()
-            OpenInAppButton(session: session)
+                .opacity(isHovered && isInteractive ? 0 : 1)
+                .overlay(alignment: .trailing) {
+                    if isHovered { OpenInAppButton(session: session) }
+                }
         }
         .padding(.horizontal, Layout.rowInset)
         .frame(maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(isHovered || app.agents.selectedSessionID == session.id ? Ink.hover : .clear).padding(StateGlow.inset))
-        .background(StateGlow(state: session.shownState, cornerRadius: 12))
+        .background(SessionBackground(
+            state: session.state, fill: isHovered || app.agents.selectedSessionID == session.id ? Ink.hover : .clear, cornerRadius: 12
+        ))
         .contentShape(Rectangle())
         .onTapGesture { app.sessionClicked(session) }
         .allowsHitTesting(isInteractive)
         .onHover { isHovered = $0 }
         .animation(Motion.hover, value: isHovered)
         .help(session.statusText)
+        .accessibilityAction(named: "Open in \(session.terminal?.appName ?? "its terminal")") { app.openInApp(session) }
     }
 }
 
-/// A faint glow around a session in its state color, a little stronger when it needs you, like the
-/// light under the closed notch. None at rest, nor in StandBy, which stays plain.
-private struct StateGlow: View {
-    /// Room for the glow between neighboring rows.
-    static let inset: CGFloat = 3
-
+/// What's behind a session: lighter under the pointer, and if you turned it on, a faint glow around
+/// it in its state color, a little stronger when it needs you. None at rest, nor in StandBy.
+private struct SessionBackground: View {
     @Environment(AppModel.self) private var app
     let state: AgentSession.State
+    let fill: Color
     let cornerRadius: CGFloat
 
     var body: some View {
-        if !app.isStandByShown, state != .idle {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(.black)
-                .shadow(color: state.color.opacity(strength), radius: 4)
-                .padding(Self.inset)
-                .animation(.easeInOut(duration: 0.2), value: state)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let glows = app.prefs.sessionGlow && !app.isStandByShown
+
+        ZStack {
+            if glows, state != .idle {
+                shape.fill(.black).shadow(color: state.color.opacity(strength), radius: 4)
+            }
+            shape.fill(fill)
         }
+        // Room for the glow between neighboring rows.
+        .padding(glows ? 3 : 0)
+        .animation(.easeInOut(duration: 0.2), value: state)
     }
 
     private var strength: Double {
@@ -270,22 +278,14 @@ private struct OpenInAppButton: View {
     }
 }
 
-/// "[Claude] [Ghostty] 27m", with one chip when the agent runs in its own app.
+/// "[auth-service] 27m". The button beside it says which app the session is in.
 private struct SessionMeta: View {
     let session: AgentSession
 
     var body: some View {
         HStack(spacing: 6) {
-            if session.title != nil {
-                // Its name doesn't say where it works. Two chips at most: the name needs the room.
-                TagChip(text: session.project)
-                TagChip(text: session.terminal?.appName ?? session.agent.displayName)
-            } else {
-                TagChip(text: session.agent.displayName)
-                if let terminal = session.terminal?.appName, terminal != session.agent.displayName {
-                    TagChip(text: terminal)
-                }
-            }
+            // A title doesn't say where it works; without one, the name is the project already.
+            if session.title != nil { TagChip(text: session.project) }
             AgeText(since: session.ageFrom)
         }
     }
@@ -302,7 +302,7 @@ struct GlanceLabel: View {
 
     var body: some View {
         let glance = session.badgeGlance
-        let color = session.shownState == .idle || session.shownState == .done ? Ink.secondary : session.shownState.color
+        let color = session.state == .idle || session.state == .done ? Ink.secondary : session.state.color
         HStack(spacing: 5) {
             if let symbol = glance.symbol {
                 Image(systemName: symbol)
@@ -347,12 +347,10 @@ private struct ApprovalBox: View {
     let session: AgentSession
     let approval: PendingApproval
 
-    /// Each question's text, with the labels picked for it.
-    @State private var selections: [String: Set<String>] = [:]
-    /// Each question's text, with an answer of your own.
-    @State private var typed: [String: String] = [:]
     /// What to do instead of the tool call.
     @State private var reply = ""
+    /// It has been up long enough to be what you meant to answer.
+    @State private var takesAnswers = false
 
     var body: some View {
         let width = Layout.approvalWidth(listWidth: listWidth)
@@ -361,11 +359,11 @@ private struct ApprovalBox: View {
             if approval.questions.isEmpty {
                 ToolRequest(approval: approval, width: width)
                 AnswerField(prompt: "Or tell Claude what to do instead…", text: $reply) {
-                    if !trimmedReply.isEmpty { app.agents.decide(session.id, allow: false, reply: trimmedReply) }
+                    if !trimmedReply.isEmpty { decide(allow: false, reply: trimmedReply) }
                 }
                 .disabled(!isInteractive)
             } else {
-                QuestionList(questions: approval.questions, selections: $selections, typed: $typed, width: width, onSubmit: submit)
+                QuestionPages(approval: approval, width: width, onReturn: goOn)
                     .disabled(!isInteractive)
             }
 
@@ -378,23 +376,23 @@ private struct ApprovalBox: View {
                 HStack(spacing: 8) {
                     AnswerInAppLink(terminal: session.terminal) { app.agents.answerInApp(session.id) }
                     Spacer(minLength: 0)
-                    if !app.agents.isPutOff(approval) {
-                        ApprovalButton(title: "Later", isProminent: false) { app.agents.answerLater(session.id) }
-                            .help("Close the notch. The request waits in this list.")
+                    if !approval.isPutOff {
+                        ApprovalButton(title: "Later", isProminent: false) {
+                            if takesAnswers { app.agents.answerLater(session.id, request: approval.id) }
+                        }
+                        .help("Close the notch. The request waits in this list.")
                     }
                     if approval.questions.isEmpty {
                         if trimmedReply.isEmpty {
-                            ApprovalButton(title: "Deny", isProminent: false) { app.agents.decide(session.id, allow: false) }
-                            ApprovalButton(title: "Allow", isProminent: true) { app.agents.decide(session.id, allow: true) }
+                            ApprovalButton(title: "Deny", isProminent: false) { decide(allow: false) }
+                            ApprovalButton(title: "Allow", isProminent: true) { decide(allow: true) }
                         } else {
                             // With a reply typed, allowing would drop it.
-                            ApprovalButton(title: "Deny and Send", isProminent: true) {
-                                app.agents.decide(session.id, allow: false, reply: trimmedReply)
-                            }
+                            ApprovalButton(title: "Deny and Send", isProminent: true) { decide(allow: false, reply: trimmedReply) }
                         }
                     } else {
-                        ApprovalButton(title: "Skip", isProminent: false) { app.agents.decide(session.id, allow: false) }
-                        ApprovalButton(title: "Submit", isProminent: true, isEnabled: isAnswered, action: submit)
+                        ApprovalButton(title: "Skip", isProminent: false) { decide(allow: false) }
+                        ApprovalButton(title: nextPage == nil ? "Submit" : "Next", isProminent: true, isEnabled: isAnswered, action: goOn)
                     }
                 }
                 .frame(height: Layout.approvalButtonsHeight)
@@ -403,33 +401,49 @@ private struct ApprovalBox: View {
         // Clicks between the options shouldn't fall through to the card and switch apps.
         .contentShape(Rectangle())
         .onTapGesture {}
+        .task {
+            try? await Task.sleep(for: Self.answerDelay)
+            if !Task.isCancelled { takesAnswers = true }
+        }
         .task(id: usesShortcuts) {
             guard usesShortcuts else { return app.stopApprovalShortcuts(for: approval) }
-            // A key already on its way down when the request came up must not answer it unread.
-            try? await Task.sleep(for: Self.shortcutDelay)
+            try? await Task.sleep(for: Self.answerDelay)
             if !Task.isCancelled { app.startApprovalShortcuts(for: approval, of: session.id) }
         }
         .onDisappear { app.stopApprovalShortcuts(for: approval) }
     }
 
-    private static let shortcutDelay: Duration = .milliseconds(500)
+    /// A key or a click already on its way down when the request came up must not answer it unread:
+    /// the second of a double click, say, on the request that was here before.
+    private static let answerDelay: Duration = .milliseconds(500)
+
+    private func decide(allow: Bool, reply: String? = nil) {
+        if takesAnswers { app.agents.decide(session.id, request: approval.id, allow: allow, reply: reply) }
+    }
 
     /// Not once something is typed, which a shortcut would drop.
     private var usesShortcuts: Bool {
-        takesShortcuts && isInteractive && trimmedReply.isEmpty && typed.values.allSatisfy(\.isEmpty)
+        takesShortcuts && isInteractive && trimmedReply.isEmpty && approval.draft.typed.values.allSatisfy(\.isEmpty)
     }
 
     private var trimmedReply: String { reply.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// Another question still without an answer; with none, the button sends them all.
+    private var nextPage: Int? { approval.draft.nextPage(of: approval.questions) }
+
+    /// The question on screen has an answer.
     private var isAnswered: Bool {
-        approval.questions.allSatisfy { question in
-            selections[question.question]?.isEmpty == false
-                || typed[question.question]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        }
+        approval.questions.indices.contains(approval.draft.page)
+            && approval.draft.isAnswered(approval.questions[approval.draft.page])
     }
 
-    private func submit() {
-        if isAnswered { app.agents.answer(session.id, selections: selections, typed: typed) }
+    private func goOn() {
+        guard isAnswered, takesAnswers else { return }
+        if let nextPage {
+            withAnimation(Motion.selection) { app.agents.changeDraft(of: approval) { $0.page = nextPage } }
+        } else {
+            app.agents.answer(session.id, request: approval.id, selections: approval.draft.selections, typed: approval.draft.typed)
+        }
     }
 }
 
@@ -533,58 +547,129 @@ private struct ToolRequest: View {
     }
 }
 
-/// Claude's questions, one after another, each with its options to pick from.
-private struct QuestionList: View {
-    let questions: [AgentQuestion]
-    @Binding var selections: [String: Set<String>]
-    @Binding var typed: [String: String]
+/// Claude's questions, one to a page like in Claude Code's own prompt, with a tab for each when
+/// there are several. Every page is as tall as the tallest, so the buttons under it stay put.
+private struct QuestionPages: View {
+    @Environment(AppModel.self) private var app
+    let approval: PendingApproval
     let width: CGFloat
-    let onSubmit: () -> Void
+    let onReturn: () -> Void
+
+    @State private var turning: Task<Void, Never>?
+
+    /// Long enough to see your pick before the page turns.
+    private static let pause: Duration = .milliseconds(280)
 
     var body: some View {
-        let height = Layout.questionsHeight(questions, width: width)
+        let questions = approval.questions
+        let page = min(approval.draft.page, questions.count - 1)
+        let question = questions[page]
 
-        FadingScroll(isOverflowing: height.isOverflowing) {
-            VStack(alignment: .leading, spacing: ApprovalStyle.questionSpacing) {
-                ForEach(Array(questions.enumerated()), id: \.offset) { _, question in
-                    QuestionView(question: question, selected: selection(for: question), typed: answer(to: question), onSubmit: onSubmit)
+        VStack(alignment: .leading, spacing: ApprovalStyle.tabsGap) {
+            if questions.count > 1 {
+                HStack(spacing: 6) {
+                    ForEach(questions.indices, id: \.self) { index in
+                        QuestionTab(
+                            title: questions[index].header.isEmpty ? "Question \(index + 1)" : questions[index].header,
+                            isShown: index == page,
+                            isAnswered: approval.draft.isAnswered(questions[index])
+                        ) {
+                            turning?.cancel()
+                            turn(to: index)
+                        }
+                    }
                 }
+                .frame(height: ApprovalStyle.tabsHeight)
             }
+
+            FadingScroll(isOverflowing: Layout.questionHeight(question, width: width) > ApprovalStyle.maxQuestionHeight) {
+                QuestionView(
+                    question: question,
+                    place: questions.count > 1 ? "\(page + 1) of \(questions.count)" : nil,
+                    selected: approval.draft.selections[question.question] ?? [],
+                    typed: Binding(
+                        get: { approval.draft.typed[question.question] ?? "" },
+                        set: { text in app.agents.changeDraft(of: approval) { $0.type(text, for: question) } }
+                    ),
+                    onPick: { pick($0, for: question) },
+                    onReturn: onReturn
+                )
+            }
+            .id(page)
+            .transition(.opacity)
+            .frame(height: Layout.pageHeight(questions, width: width), alignment: .top)
         }
-        .frame(height: height.visible)
+        .onDisappear { turning?.cancel() }
     }
 
-    // With one answer to give, picking an option and typing your own replace each other.
-    private func selection(for question: AgentQuestion) -> Binding<Set<String>> {
-        Binding(
-            get: { selections[question.question] ?? [] },
-            set: {
-                selections[question.question] = $0
-                if !question.multiSelect { typed[question.question] = nil }
-            }
-        )
+    private func turn(to page: Int) {
+        withAnimation(Motion.selection) { app.agents.changeDraft(of: approval) { $0.page = page } }
     }
 
-    private func answer(to question: AgentQuestion) -> Binding<String> {
-        Binding(
-            get: { typed[question.question] ?? "" },
-            set: {
-                // Text fields also write their value back when they lose focus.
-                guard $0 != typed[question.question] ?? "" else { return }
-                typed[question.question] = $0
-                if !question.multiSelect, !$0.isEmpty { selections[question.question] = nil }
-            }
-        )
+    /// With one answer to pick, that's all there is to do here, so the next question comes up by
+    /// itself. The last one waits for Submit.
+    private func pick(_ label: String, for question: AgentQuestion) {
+        turning?.cancel()
+        app.agents.changeDraft(of: approval) { $0.pick(label, for: question) }
+        guard !question.multiSelect else { return }
+        var draft = approval.draft
+        draft.pick(label, for: question)
+        guard let next = draft.nextPage(of: approval.questions) else { return }
+        turning = Task {
+            try? await Task.sleep(for: Self.pause)
+            if !Task.isCancelled { turn(to: next) }
+        }
     }
 }
 
-/// "VERSION · PICK ONE", the question, then its options as radio buttons, or checkboxes when
-/// several can be picked.
+/// A question's short name, with a tick once it has an answer. Clicking it goes there.
+private struct QuestionTab: View {
+    let title: String
+    let isShown: Bool
+    let isAnswered: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if isAnswered {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Palette.stayAwake)
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isShown || isHovered ? Ink.primary : Ink.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Capsule().fill(Color.white.opacity(isShown ? 0.16 : isHovered ? 0.09 : 0.05)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(Motion.hover, value: isHovered)
+        .animation(Motion.selection, value: isAnswered)
+        .accessibilityLabel(title)
+        .accessibilityValue(isAnswered ? "Answered" : "Not answered")
+        .accessibilityAddTraits(isShown ? .isSelected : [])
+    }
+}
+
+/// "VERSION · PICK ONE" (or "2 OF 3 · PICK ONE" under tabs), the question, then its options as
+/// radio buttons, or checkboxes when several can be picked.
 private struct QuestionView: View {
     let question: AgentQuestion
-    @Binding var selected: Set<String>
+    /// "2 of 3", when there are others.
+    let place: String?
+    let selected: Set<String>
     @Binding var typed: String
-    let onSubmit: () -> Void
+    let onPick: (String) -> Void
+    let onReturn: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -604,10 +689,10 @@ private struct QuestionView: View {
             VStack(spacing: ApprovalStyle.optionSpacing) {
                 ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
                     OptionRow(option: option, isMultiSelect: question.multiSelect, isSelected: selected.contains(option.label)) {
-                        toggle(option.label)
+                        onPick(option.label)
                     }
                 }
-                AnswerField(prompt: "Type your own answer…", text: $typed, onSubmit: onSubmit)
+                AnswerField(prompt: "Type your own answer…", text: $typed, onSubmit: onReturn)
             }
             .padding(.top, ApprovalStyle.optionsGap)
         }
@@ -615,15 +700,9 @@ private struct QuestionView: View {
 
     private var caption: String {
         let hint = question.multiSelect ? "PICK ANY" : "PICK ONE"
-        return question.header.isEmpty ? hint : "\(question.header.uppercased()) · \(hint)"
-    }
-
-    private func toggle(_ label: String) {
-        if question.multiSelect {
-            if selected.contains(label) { selected.remove(label) } else { selected.insert(label) }
-        } else {
-            selected = [label]
-        }
+        // The tab says the name already.
+        let name = place ?? question.header
+        return name.isEmpty ? hint : "\(name.uppercased()) · \(hint)"
     }
 }
 
@@ -753,20 +832,23 @@ private struct ApprovalButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isProminent ? Color.black : Ink.primary)
+                // Never black on the dark capsule; the button style fades it when it's off.
+                .foregroundStyle(isProminent && isEnabled ? Color.black : Ink.primary)
                 .padding(.horizontal, 18)
                 .frame(height: Layout.approvalButtonsHeight)
-                .background(
-                    Capsule().fill(isProminent ? Color.white.opacity(isHovered && isEnabled ? 0.85 : 1) : Color.white.opacity(isHovered ? 0.18 : 0.12))
-                )
+                .background(Capsule().fill(Color.white.opacity(fill)))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : 0.35)
         .onHover { isHovered = $0 }
         .animation(Motion.hover, value: isHovered)
         .animation(Motion.selection, value: isEnabled)
+    }
+
+    private var fill: Double {
+        guard isEnabled else { return 0.10 }
+        return isProminent ? (isHovered ? 0.85 : 1) : (isHovered ? 0.18 : 0.12)
     }
 }
 
@@ -796,9 +878,10 @@ private enum ApprovalStyle {
     static let turnGap: CGFloat = 8
     static let fieldHeight: CGFloat = 30
     static let descriptionGap: CGFloat = 1
-    static let questionSpacing: CGFloat = 16
-    /// More questions than this scroll.
-    static let maxQuestionsHeight: CGFloat = 360
+    static let tabsHeight: CGFloat = 26
+    static let tabsGap: CGFloat = 12
+    /// Only a question longer than this scrolls: four options with three lines each still fit.
+    static let maxQuestionHeight: CGFloat = 440
 
     static let fade: CGFloat = 18
 }
@@ -812,12 +895,12 @@ extension NotchModel.List {
         let base: CGFloat = 82
         let width = approvalWidth(listWidth: listWidth)
         guard let approval = session.approval else {
-            guard session.shownState == .waiting, let question = session.question else { return base }
+            guard let question = session.openQuestion else { return base }
             return base + 8 + turnQuestionHeight(question, width: width)
         }
         let content = approval.questions.isEmpty
             ? toolRequestHeight(approval, width: width) + 8 + ApprovalStyle.fieldHeight
-            : questionsHeight(approval.questions, width: width).visible
+            : (approval.questions.count > 1 ? ApprovalStyle.tabsHeight + ApprovalStyle.tabsGap : 0) + pageHeight(approval.questions, width: width)
         return base + 8 + content + 8 + approvalButtonsHeight
     }
 
@@ -859,27 +942,28 @@ extension NotchModel.List {
         return ScrollHeight(content: content, limit: ApprovalStyle.maxDetailHeight)
     }
 
-    fileprivate static func questionsHeight(_ questions: [AgentQuestion], width: CGFloat) -> ScrollHeight {
+    /// Room for any of the questions, one at a time.
+    fileprivate static func pageHeight(_ questions: [AgentQuestion], width: CGFloat) -> CGFloat {
+        min(questions.map { questionHeight($0, width: width) }.max() ?? 0, ApprovalStyle.maxQuestionHeight)
+    }
+
+    fileprivate static func questionHeight(_ question: AgentQuestion, width: CGFloat) -> CGFloat {
         let questionFont = NSFont.systemFont(ofSize: ApprovalStyle.questionSize, weight: .medium)
         let labelFont = NSFont.systemFont(ofSize: ApprovalStyle.labelSize, weight: .semibold)
         let descriptionFont = NSFont.systemFont(ofSize: ApprovalStyle.descriptionSize)
         let textWidth = width - 2 * ApprovalStyle.optionPadding.width - ApprovalStyle.indicatorWidth - ApprovalStyle.indicatorGap
 
-        let blocks = questions.map { question -> CGFloat in
-            let options = question.options.map { option -> CGFloat in
-                var height = 2 * ApprovalStyle.optionPadding.height + textHeight(option.label, font: labelFont, width: textWidth)
-                if !option.description.isEmpty {
-                    height += ApprovalStyle.descriptionGap + textHeight(option.description, font: descriptionFont, width: textWidth)
-                }
-                return height
+        let options = question.options.map { option -> CGFloat in
+            var height = 2 * ApprovalStyle.optionPadding.height + textHeight(option.label, font: labelFont, width: textWidth)
+            if !option.description.isEmpty {
+                height += ApprovalStyle.descriptionGap + textHeight(option.description, font: descriptionFont, width: textWidth)
             }
-            return ApprovalStyle.captionHeight + ApprovalStyle.captionGap
-                + textHeight(question.question, font: questionFont, width: width)
-                + ApprovalStyle.optionsGap
-                + options.reduce(0, +) + CGFloat(options.count) * ApprovalStyle.optionSpacing + ApprovalStyle.fieldHeight
+            return height
         }
-        let content = blocks.reduce(0, +) + CGFloat(max(0, blocks.count - 1)) * ApprovalStyle.questionSpacing
-        return ScrollHeight(content: content, limit: ApprovalStyle.maxQuestionsHeight)
+        return ApprovalStyle.captionHeight + ApprovalStyle.captionGap
+            + textHeight(question.question, font: questionFont, width: width)
+            + ApprovalStyle.optionsGap
+            + options.reduce(0, +) + CGFloat(options.count) * ApprovalStyle.optionSpacing + ApprovalStyle.fieldHeight
     }
 
     /// The height `text` wraps to at `width`.

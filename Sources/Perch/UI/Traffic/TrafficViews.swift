@@ -133,7 +133,15 @@ struct DataSettings: View {
         @Bindable var prefs = app.prefs
         let log = app.traffic.log
 
-        SettingsPage(tab: .data) {
+        SettingsPage {
+            Section {
+                PaneHeader(tab: .data, text: "What this Mac and its apps downloaded and uploaded.") {
+                    if let today = log.today() {
+                        Text(ByteFormat.data(today.total)).font(.title3).fontWeight(.semibold).monospacedDigit()
+                    }
+                }
+            }
+
             Section {
                 Picker("Alert when today's data passes", selection: $prefs.dataDailyLimitMB) {
                     ForEach(Self.dailyLimits, id: \.self) { Text(Self.label($0)).tag($0) }
@@ -144,7 +152,7 @@ struct DataSettings: View {
             } header: {
                 Text("Alerts")
             } footer: {
-                Text("An app's use is counted over 10 minutes; each app alerts at most once an hour. Alerts slide out of the notch.")
+                Footnote("An app's use is counted over 10 minutes; each app alerts at most once an hour. Alerts slide out of the notch.")
             }
 
             Section {
@@ -157,7 +165,7 @@ struct DataSettings: View {
             } header: {
                 Text("Today")
             } footer: {
-                Text("Apps are counted with their helpers. The total is everything over Wi-Fi, Ethernet and tethering, so it can be more than the apps add up to.")
+                Footnote("Apps are counted with their helpers. The total is everything over Wi-Fi, Ethernet and tethering, so it can be more than the apps add up to.")
             }
 
             Section("Earlier") {

@@ -4,19 +4,21 @@ import SwiftUI
 /// apps when Network is open.
 struct OpenDetails: View {
     @Environment(AppModel.self) private var app
+    /// Off where there's no Network tile to close the list with again.
+    var showsTraffic = true
 
     var body: some View {
         if let session = app.agents.selectedSession {
             SessionDetails(session: session)
-        } else if app.system.hasReadings, app.traffic.showsApps {
+        } else if showsTraffic, app.system.hasReadings, app.traffic.showsApps {
             TrafficAppsList()
         }
     }
 
     @MainActor
-    static func height(app: AppModel) -> CGFloat {
+    static func height(app: AppModel, showsTraffic: Bool) -> CGFloat {
         if let session = app.agents.selectedSession { return SessionDetails.height(for: session) }
-        guard app.system.hasReadings, app.traffic.showsApps else { return 0 }
+        guard showsTraffic, app.system.hasReadings, app.traffic.showsApps else { return 0 }
         return TrafficAppsList.height(appCount: app.traffic.today?.apps.count ?? 0)
     }
 }
@@ -137,7 +139,7 @@ struct SessionDetails: View {
         rows += shells.prefix(maxShells).map(Row.shell)
         if shells.count > maxShells { rows.append(.note(symbol: "terminal", text: "+\(shells.count - maxShells) more scripts")) }
         // What it does itself first: a command it waits for isn't in the background.
-        if session.shownState == .working, let activity = session.activity {
+        if session.state == .working, let activity = session.activity {
             rows.insert(.note(symbol: "bolt.fill", text: "Now: \(activity)"), at: 0)
         }
         if session.background.isEmpty { rows.append(.note(symbol: "person.2", text: "Nothing in the background")) }
