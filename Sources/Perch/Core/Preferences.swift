@@ -12,6 +12,9 @@ final class Preferences {
     var notchShowsHUD: Bool { didSet { save(notchShowsHUD, .notchShowsHUD) } }
     var notchShowsAgentActivity: Bool { didSet { save(notchShowsAgentActivity, .notchShowsAgentActivity) } }
 
+    /// Agents' whole questions, plans and session names beside the camera, scrolling in a wider notch.
+    var notchShowsFullAgentText: Bool { didSet { save(notchShowsFullAgentText, .notchShowsFullAgentText) } }
+
     // Menu bar
     var menuBarShowsCountdown: Bool { didSet { save(menuBarShowsCountdown, .menuBarShowsCountdown) } }
 
@@ -31,6 +34,8 @@ final class Preferences {
     var setupPutOff: Bool { didSet { save(setupPutOff, .setupPutOff) } }
 
     // Coding agents
+    /// Owls, or the plain loading dots.
+    var agentLook: AgentLook { didSet { save(agentLook.rawValue, .agentLook) } }
     var agentApprovalsInNotch: Bool { didSet { save(agentApprovalsInNotch, .agentApprovalsInNotch) } }
     /// Leave approvals to the agent's own prompt while the app it runs in is in front.
     var agentApprovalsSkipWhenInFront: Bool { didSet { save(agentApprovalsSkipWhenInFront, .agentApprovalsSkipWhenInFront) } }
@@ -79,6 +84,7 @@ final class Preferences {
             Key.notchShowsBadge.rawValue: true,
             Key.notchShowsHUD.rawValue: true,
             Key.notchShowsAgentActivity.rawValue: true,
+            Key.notchShowsFullAgentText.rawValue: false,
             Key.menuBarShowsCountdown.rawValue: true,
             Key.batteryGuardEnabled.rawValue: true,
             Key.batteryGuardThreshold.rawValue: 15,
@@ -106,11 +112,13 @@ final class Preferences {
         notchShowsBadge = defaults.bool(forKey: Key.notchShowsBadge.rawValue)
         notchShowsHUD = defaults.bool(forKey: Key.notchShowsHUD.rawValue)
         notchShowsAgentActivity = defaults.bool(forKey: Key.notchShowsAgentActivity.rawValue)
+        notchShowsFullAgentText = defaults.bool(forKey: Key.notchShowsFullAgentText.rawValue)
         menuBarShowsCountdown = defaults.bool(forKey: Key.menuBarShowsCountdown.rawValue)
         batteryGuardEnabled = defaults.bool(forKey: Key.batteryGuardEnabled.rawValue)
         batteryGuardThreshold = defaults.integer(forKey: Key.batteryGuardThreshold.rawValue)
         heatGuardEnabled = defaults.bool(forKey: Key.heatGuardEnabled.rawValue)
         restoreSleepOnQuit = defaults.bool(forKey: Key.restoreSleepOnQuit.rawValue)
+        agentLook = defaults.string(forKey: Key.agentLook.rawValue).flatMap(AgentLook.init) ?? .owls
         agentApprovalsInNotch = defaults.bool(forKey: Key.agentApprovalsInNotch.rawValue)
         agentApprovalsSkipWhenInFront = defaults.bool(forKey: Key.agentApprovalsSkipWhenInFront.rawValue)
         standbyIdleMinutes = defaults.integer(forKey: Key.standbyIdleMinutes.rawValue)
@@ -151,6 +159,7 @@ final class Preferences {
 
     private enum Key: String {
         case notchEnabled, notchExpandsOnHover, notchShowsBadge, notchShowsHUD, notchShowsAgentActivity
+        case notchShowsFullAgentText, agentLook
         case menuBarShowsCountdown
         case batteryGuardEnabled, batteryGuardThreshold, heatGuardEnabled, restoreSleepOnQuit
         case agentApprovalsInNotch, agentApprovalsSkipWhenInFront, agentShowsFinished

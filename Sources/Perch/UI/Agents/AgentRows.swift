@@ -92,7 +92,7 @@ struct AgentSessionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: Layout.cardIndent - AgentCharacter.size.width) {
-                CharacterView(.manager(session.shownState))
+                AgentMark(.manager(session.shownState), size: .card)
                     .frame(height: 22)
                 MarqueeText(name, color: Ink.primary, size: 16)
                 Spacer(minLength: 8)
@@ -187,7 +187,7 @@ struct AgentSessionRow: View {
 
     var body: some View {
         HStack(spacing: Layout.cardIndent - AgentCharacter.size.width) {
-            CharacterView(.manager(session.shownState))
+            AgentMark(.manager(session.shownState), size: .row)
             MarqueeText(name, color: Color.white.opacity(0.88), size: 15)
             Spacer(minLength: 8)
             GlanceLabel(session: session)

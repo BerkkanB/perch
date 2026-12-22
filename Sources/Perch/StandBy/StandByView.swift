@@ -196,7 +196,7 @@ extension StandByView {
                     .foregroundStyle(Ink.tertiary)
                     .padding(.leading, NotchModel.List.rowInset)
             } else {
-                if let session = app.agents.sessions.first {
+                if let session = app.agents.sessions.first, app.prefs.agentLook == .owls {
                     StandByOwls(session: session)
                         .padding(.horizontal, NotchModel.List.rowInset)
                         .padding(.vertical, 6)

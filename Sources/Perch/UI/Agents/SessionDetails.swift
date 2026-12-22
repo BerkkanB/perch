@@ -92,7 +92,7 @@ struct LeftoversRow: View {
 
     var body: some View {
         HStack(spacing: NotchModel.List.cardIndent - AgentCharacter.size.width) {
-            CharacterView(.terminal)
+            AgentMark(.terminal, size: .row)
             MarqueeText(
                 shells.count == 1 ? "Left running: \(shells[0].task)" : "\(shells.count) scripts left running: \(shells.map(\.task).joined(separator: ", "))",
                 color: Palette.warning, size: 13
@@ -187,7 +187,7 @@ struct SessionDetails: View {
         switch row {
         case let .agent(agent):
             HStack(spacing: 8) {
-                CharacterView(.worker)
+                AgentMark(.worker, size: .row)
                 text(agent.task, Ink.primary)
                 Spacer(minLength: 8)
                 text(agent.activity ?? "Starting…", AgentSession.State.background.color)
@@ -205,7 +205,7 @@ struct SessionDetails: View {
             }
         case let .shell(shell):
             HStack(spacing: 8) {
-                CharacterView(.terminal)
+                AgentMark(.terminal, size: .row)
                 text(shell.task, Ink.primary)
                 Spacer(minLength: 8)
                 ShellControls(shells: [shell])

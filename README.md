@@ -94,7 +94,7 @@ Perch can follow your Claude Code sessions in the notch, like the Dynamic Island
   doing now), background shells and steps under the readings. One that waits for you opens in its app
   instead, and the arrow on each opens any of them there. Beside the camera, a click right of it
   opens the session shown in its app, without the notch opening; elsewhere it opens the notch.
-- **Owls**: each session is a little pixel owl, a manager in glasses and a tie. It paces with a
+- **Owls** (or plain loading dots: Settings → Agents → **Show agents as**): each session is a little pixel owl, a manager in glasses and a tie. It paces with a
   clipboard while working (blue), waves when it needs you (orange), flutters when done (green), dozes off
   when idle (gray), and drinks coffee while only its subagents work (cyan). Each subagent is a
   worker typing on a laptop; background shells are a small terminal on legs.
@@ -103,7 +103,9 @@ Perch can follow your Claude Code sessions in the notch, like the Dynamic Island
   each script with its port, memory and how long it has run, and a button that stops it with
   everything it started. Scripts that go on after their agent is gone show as "Left running". Sessions already running when Perch starts show too. The "Done" message
   waits for the agents. Beside the camera, workers and terminals show while no session is busy.
-- **Plan**: when the agent keeps a task list, the notch widens to show what it's about to do on
+- **Full text** (off by default; Settings → General → Notch → **Show agents' full questions and
+  plans**): beside the camera there's normally just the project and a word or file name. Turn this on to see
+  session names and questions in full; when the agent keeps a task list, the notch widens to show what it's about to do on
   the left, and the current step and the next ones on the right. Long text scrolls, to the left
   in English, to the right in Persian or Arabic.
 - **Approvals**: when Claude Code asks for permission, the notch opens with just that session: the

@@ -232,8 +232,9 @@ private struct BadgeWings: View {
 /// command on the right ("✎ middleware.ts"), or its workers once only they are busy. Both sides
 /// are the same width.
 ///
-/// An agent that keeps a task list shows that instead, with more room: what it's about to do on
-/// the left, the step it's on and the next ones on the right, scrolling when they're long.
+/// Text that doesn't fit is cut short. With `notchShowsFullAgentText` on it scrolls instead, and an
+/// agent that keeps a task list shows that, with more room: what it's about to do on
+/// the left, the step it's on and the next ones on the right.
 ///
 /// It changes every few seconds while agents work, so the changes play in Core Animation: the
 /// next agent's turn cross-fades the name and the right wing (the manager stays), and a new
@@ -247,10 +248,18 @@ private struct AgentWings: View, Equatable {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 7) {
-                CharacterView(.manager(badge.state))
+                AgentMark(.manager(badge.state), size: .notch)
                 LayerCrossfade(key: turn, fade: BadgeTurn.fade) {
                     HStack(spacing: 7) {
-                        badge.title
+                        if badge.scrolls {
+                            badge.title
+                        } else {
+                            Text(badge.name)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Ink.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                         if badge.others > 0 {
                             Text("+\(badge.others)")
                                 .font(.system(size: 11, weight: .semibold))
@@ -278,7 +287,7 @@ private struct AgentWings: View, Equatable {
                     .padding(.trailing, 12)
                     .frame(width: wing, alignment: .trailing)
             } else {
-                GlanceWing(turn: turn, glance: badge.glance, color: badge.state.color)
+                GlanceWing(turn: turn, glance: badge.glance, color: badge.state.color, scrolls: badge.scrolls)
                     .frame(width: wing)
             }
         }

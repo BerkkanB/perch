@@ -46,6 +46,8 @@ struct AgentBadge: Equatable {
     var others: Int
     var state: AgentSession.State
     var glance: AgentGlance
+    /// Text that doesn't fit scrolls, instead of being cut short.
+    var scrolls = false
     /// What it's about to do, in its own words, shown instead of the name.
     var intro: String?
     /// The step it's on and the ones after it, shown instead of the glance.
@@ -164,18 +166,26 @@ final class NotchModel {
     /// What the collapsed notch shows for `glanceSession`.
     var glanceBadge: AgentBadge? {
         glanceSession.map { session in
+            let full = app.prefs.notchShowsFullAgentText
+            // Without owls the glance counts them: "2 agents, 1 script".
+            let showsWorkers = session.shownState == .background && app.prefs.agentLook == .owls
             // Only while it works: needing you matters more than the plan.
-            let plan = session.state == .working ? session.plan : nil
+            let plan = full && session.state == .working ? session.plan : nil
+            var glance = session.badgeGlance
+            if !full, session.shownState == .waiting, session.question != nil { glance.text = "asks you" }
+            // The short name is the project, as titles rarely fit.
+            let shortNames = full ? [:] : AgentCenter.displayNames(for: app.agents.sessions, usingTitles: false)
             return AgentBadge(
                 id: session.id,
-                name: displayName(of: session),
+                name: shortNames[session.id] ?? displayName(of: session),
                 others: otherActiveSessions,
                 state: session.shownState,
-                glance: session.badgeGlance,
+                glance: glance,
+                scrolls: full,
                 intro: plan?.intro,
                 steps: plan?.remaining.map(\.text) ?? [],
-                workers: session.shownState == .background ? session.background.agents.count : 0,
-                scripts: session.shownState == .background ? session.background.shells.count : 0,
+                workers: showsWorkers ? session.background.agents.count : 0,
+                scripts: showsWorkers ? session.background.shells.count : 0,
                 accessibilityLabel: "\(session.project): \(session.statusText)"
             )
         }
@@ -212,6 +222,7 @@ final class NotchModel {
     /// the fuller one: the symbol (and a thermometer when hot) on the left, time left on the right.
     var badgeWing: CGFloat {
         if let session = glanceSession {
+            guard app.prefs.notchShowsFullAgentText else { return Self.shortAgentWing + Self.othersRoom(otherActiveSessions) }
             let hasMuchToSay = session.state == .working ? session.plan != nil : session.question != nil
             let wing = hasMuchToSay ? Self.planWing : Self.agentWing
             return wing + Self.othersRoom(otherActiveSessions)
@@ -221,6 +232,9 @@ final class NotchModel {
         return isRunningHot ? 50 : 32
     }
 
+    /// The usual width: longer text is cut short, so the notch leaves the menu bar its room.
+    static let shortAgentWing: CGFloat = 112
+    /// With full text on, and for "Connect Claude Code".
     static let agentWing: CGFloat = 160
     /// Room for an agent's intro and steps to scroll through.
     static let planWing: CGFloat = 230

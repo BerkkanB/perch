@@ -681,11 +681,11 @@ final class AgentCenter {
 
     /// Names to show: the session's own in Claude Code. Until it has one, the project, plus a few
     /// words of the prompt when two sessions share one.
-    static func displayNames(for sessions: [AgentSession]) -> [String: String] {
+    static func displayNames(for sessions: [AgentSession], usingTitles: Bool = true) -> [String: String] {
         let counts = Dictionary(grouping: sessions, by: \.project).mapValues(\.count)
         var names: [String: String] = [:]
         for session in sessions {
-            if let title = session.title {
+            if usingTitles, let title = session.title {
                 names[session.id] = title
                 continue
             }

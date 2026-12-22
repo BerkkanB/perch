@@ -108,13 +108,14 @@ struct GlanceWing: NSViewRepresentable {
     var turn: BadgeTurn
     var glance: AgentGlance
     var color: Color
+    var scrolls: Bool
 
     func makeNSView(context: Context) -> GlanceWingView {
         GlanceWingView()
     }
 
     func updateNSView(_ view: GlanceWingView, context: Context) {
-        view.show(.init(turn: turn, glance: glance, color: color), colorScheme: context.environment.colorScheme)
+        view.show(.init(turn: turn, glance: glance, color: color, scrolls: scrolls), colorScheme: context.environment.colorScheme)
     }
 }
 
@@ -123,6 +124,7 @@ final class GlanceWingView: NSView {
         var turn: BadgeTurn
         var glance: AgentGlance
         var color: Color
+        var scrolls: Bool
     }
 
     static let trailingPadding: CGFloat = 14
@@ -216,25 +218,34 @@ final class GlanceWingView: NSView {
         var text: String
         var color: Color
         var room: CGFloat
+        var scrolls: Bool
         var colorScheme: ColorScheme?
     }
 
     private var textKey: TextKey?
 
-    /// Draws the text in the room the symbol leaves it, scrolling when it's longer, unless it's
-    /// already there.
+    /// Draws the text in the room the symbol leaves it, scrolling or cut in the middle when it's
+    /// longer, unless it's already there.
     private func updateText() {
         guard let shown else { return }
         let symbolRoom = shown.glance.symbol.map { layoutWidth($0) + Self.spacing } ?? 0
         let key = TextKey(
             text: shown.glance.text, color: shown.color,
-            room: max(0, bounds.width - Self.trailingPadding - symbolRoom), colorScheme: colorScheme
+            room: max(0, bounds.width - Self.trailingPadding - symbolRoom), scrolls: shown.scrolls, colorScheme: colorScheme
         )
         guard key != textKey else { return }
         textKey = key
         textHost.rootView = AnyView(
             ProposedWidth(width: key.room) {
-                MarqueeText(key.text, color: key.color, size: Self.fontSize)
+                if key.scrolls {
+                    MarqueeText(key.text, color: key.color, size: Self.fontSize)
+                } else {
+                    Text(key.text)
+                        .font(.system(size: Self.fontSize))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(key.color)
+                }
             }
             .environment(\.colorScheme, key.colorScheme ?? .dark)
         )

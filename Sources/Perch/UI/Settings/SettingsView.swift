@@ -30,7 +30,7 @@ enum SettingsTab: CaseIterable {
 
     var height: CGFloat {
         switch self {
-        case .general: 400
+        case .general: 453
         case .agents: 272
         case .data: 560
         case .standby: 350
@@ -90,6 +90,11 @@ struct GeneralSettings: View {
                 Group {
                     Toggle("Open when the pointer rests on the notch", isOn: $prefs.notchExpandsOnHover)
                     Toggle("Show what agents are doing beside the camera", isOn: $prefs.notchShowsAgentActivity)
+                    Toggle(isOn: $prefs.notchShowsFullAgentText) {
+                        Text("Show agents' full questions and plans")
+                        Text("Makes the notch wider, and long text scrolls.")
+                    }
+                    .disabled(!prefs.notchShowsAgentActivity)
                     Toggle("Show an icon beside the camera while a switch is on", isOn: $prefs.notchShowsBadge)
                     Toggle("Show a brief message when something changes", isOn: $prefs.notchShowsHUD)
                 }
@@ -155,6 +160,12 @@ struct AgentSettings: View {
                 Text("Coding Agents")
             } footer: {
                 Text("Connecting adds hooks and a status line to that folder's settings.json; the previous file is kept in ~/.perch/backups. Sessions started afterwards show up in Perch. Each folder is a separate Claude Code setup, such as a second account run with CLAUDE_CONFIG_DIR.")
+            }
+
+            Section {
+                Picker("Show agents as", selection: $prefs.agentLook) {
+                    ForEach(AgentLook.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
             }
 
             Section {

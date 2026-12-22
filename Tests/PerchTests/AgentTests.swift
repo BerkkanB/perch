@@ -891,6 +891,51 @@ final class AgentPlanTests: XCTestCase {
         XCTAssertNil(center.sessions.first?.plan)
     }
 
+    @MainActor
+    func testTheNotchStaysShortUnlessFullTextIsOn() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let app = AppModel(defaults: defaults)
+        let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1500, height: 900), notchWidth: 180, notchHeight: 32))
+        let ask = "Should the Expenses card treat ad spend as a cost?"
+        app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": "/code/api", "prompt": "go"])
+        app.agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": tool, "tool_input": ["intro": "I'll fix it.", "items": items]])
+        app.agents.simulate(title: "Postman alternatives for API testing", shells: [], in: "claude:a")
+
+        XCTAssertFalse(app.prefs.notchShowsFullAgentText, "off by default")
+        XCTAssertEqual(model.glanceBadge?.name, "api")
+        XCTAssertNil(model.glanceBadge?.intro)
+        XCTAssertEqual(model.glanceBadge?.steps, [])
+        XCTAssertEqual(model.badgeWing, NotchModel.shortAgentWing)
+        app.prefs.notchShowsFullAgentText = true
+        XCTAssertEqual(model.glanceBadge?.name, "Postman alternatives for API testing")
+        XCTAssertEqual(model.glanceBadge?.intro, "I'll fix it.")
+        XCTAssertEqual(model.badgeWing, NotchModel.planWing)
+
+        app.agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__wrap_up", "tool_input": ["recap": "Done.", "ask": ask]])
+        app.agents.simulate(["hook_event_name": "Stop", "session_id": "a"])
+        XCTAssertEqual(model.glanceBadge?.glance.text, ask)
+        app.prefs.notchShowsFullAgentText = false
+        XCTAssertEqual(model.glanceBadge?.glance.text, "asks you")
+        XCTAssertEqual(model.badgeWing, NotchModel.shortAgentWing)
+    }
+
+    @MainActor
+    func testOwlsAreTheDefaultLookAndDotsCountTheWorkers() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let app = AppModel(defaults: defaults)
+        let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1500, height: 900), notchWidth: 180, notchHeight: 32))
+        app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": "/code/api", "prompt": "go"])
+        app.agents.simulate(["hook_event_name": "SubagentStart", "session_id": "a", "agent_id": "x", "agent_type": "Explore"])
+        app.agents.simulate(["hook_event_name": "Stop", "session_id": "a"])
+
+        XCTAssertEqual(app.prefs.agentLook, .owls)
+        XCTAssertEqual(model.glanceBadge?.workers, 1)
+        app.prefs.agentLook = .dots
+        XCTAssertEqual(model.glanceBadge?.workers, 0)
+        XCTAssertEqual(model.glanceBadge?.glance.text, "1 agent")
+        XCTAssertEqual(Preferences(defaults: defaults).agentLook, .dots, "kept for the next launch")
+    }
+
     func testScrollDirectionFollowsTheText() {
         // Hebrew letters, written as escapes: right to left, whatever follows them.
         XCTAssertTrue(MarqueeText.isRightToLeft("\u{AB}\u{5E9}\u{5DC}\u{5D5}\u{5DD}\u{BB} tmux"))

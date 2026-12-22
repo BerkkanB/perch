@@ -321,7 +321,7 @@ struct PrimaryControlRow: View {
 }
 
 /// An owl to have the switch on for just as long as agents work: typing away when that's chosen,
-/// asleep when not.
+/// asleep when not. Or the loading dots, moving or still.
 private struct FollowAgentsButton: View {
     @Environment(AppModel.self) private var app
     let isOn: Bool
@@ -332,7 +332,15 @@ private struct FollowAgentsButton: View {
 
     var body: some View {
         Button(action: action) {
-            CharacterView(isOn ? .worker : .manager(.idle))
+            Group {
+                if app.prefs.agentLook == .owls || isOn {
+                    AgentMark(isOn ? .worker : .manager(.idle), size: .row)
+                } else {
+                    Image(systemName: "circle.grid.3x3.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Ink.secondary)
+                }
+            }
                 .opacity(isOn || isHovered ? 1 : 0.6)
                 .frame(width: 34, height: 30)
                 .background(Capsule().fill(isOn ? tint.opacity(0.28) : Color.white.opacity(isHovered ? 0.12 : 0.08)))
