@@ -84,7 +84,14 @@ struct StandByView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(Ink.tertiary)
                         .opacity(showsHint && presentation.phase == .shown && !presentation.asksPassword ? 1 : 0)
-                        .padding(.bottom, 40)
+                        .padding(.bottom, lacksAccess ? 10 : 40)
+                    if lacksAccess {
+                        Label("Accessibility isn't allowed, so some keys and gestures can get past StandBy. Allow it in Perch's Settings, under Permissions.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.stayAwake.opacity(0.75))
+                            .opacity(presentation.phase == .shown ? 1 : 0)
+                            .padding(.bottom, 22)
+                    }
                 }
                 .allowsHitTesting(false)
             }
@@ -94,6 +101,10 @@ struct StandByView: View {
         .environment(\.agentsInteractive, !requiresAuth)
         .onContinuousHover { _ in revealHint() }
     }
+
+    /// It's meant to hold, but can't stop every key and gesture. The other permissions change
+    /// nothing here.
+    private var lacksAccess: Bool { requiresAuth && !app.inputBlockingAllowed }
 
     private var hint: String {
         guard requiresAuth else { return "Click or press a key to close" }
@@ -238,7 +249,7 @@ private struct StandByOwls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .bottom, spacing: 18) {
-                CharacterView(.manager(session.shownState), scale: 4)
+                CharacterView(.manager(session.state), scale: 4)
                 WorkerRow(count: session.background.agents.count, scripts: session.background.shells.count, scale: 2)
             }
             if session.state == .working, let intro = session.plan?.intro {

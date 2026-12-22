@@ -19,7 +19,18 @@ final class InputBlocker {
     nonisolated static var isAllowed: Bool { AXIsProcessTrusted() }
 
     /// Asks macOS to show the Accessibility prompt, which leads to System Settings.
+    ///
+    /// After an update the switch there can be on for the previous version and do nothing for
+    /// this one, so Perch's own entry is cleared first. No other app's is touched.
     static func askForAccess() {
+        if !isAllowed, let id = Bundle.main.bundleIdentifier {
+            let reset = Process()
+            reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            reset.arguments = ["reset", "Accessibility", id]
+            reset.standardOutput = FileHandle.nullDevice
+            reset.standardError = FileHandle.nullDevice
+            if (try? reset.run()) != nil { reset.waitUntilExit() }
+        }
         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
     }
@@ -43,7 +54,10 @@ final class InputBlocker {
     /// that someone wants to close it.
     func start(onKey: @escaping () -> Void) {
         stop()
-        guard Self.isAllowed else { return }
+        guard Self.isAllowed else {
+            debugLog(.standby, "key blocking off: no accessibility access")
+            return
+        }
         self.onKey = onKey
         passesTyping = false
         let mask = Self.blocked.reduce(CGEventMask(0)) { $0 | (1 << CGEventMask($1)) }
@@ -64,15 +78,34 @@ final class InputBlocker {
                 return keeps ? Unmanaged.passUnretained(event) : nil
             },
             userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else { return }
+        ) else {
+            debugLog(.standby, "key blocking failed: the tap couldn't be made")
+            return
+        }
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         self.tap = tap
         self.source = source
+        counts = Counts()
+        debugLog(.standby, "key blocking on")
     }
 
+    /// How many of each kind it stopped or let through, written down when it stops. Never which
+    /// keys: that would be what you typed.
+    private struct Counts {
+        var keysStopped = 0, keysPassed = 0, gesturesStopped = 0, specialKeysStopped = 0, reenabled = 0
+    }
+    private var counts = Counts()
+
     func stop() {
+        if tap != nil {
+            debugLog(.standby, "key blocking off", [
+                "keys stopped": .number(counts.keysStopped), "keys passed": .number(counts.keysPassed),
+                "gestures stopped": .number(counts.gesturesStopped), "special keys stopped": .number(counts.specialKeysStopped),
+                "turned back on": .number(counts.reenabled),
+            ])
+        }
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         tap = nil
@@ -97,14 +130,19 @@ final class InputBlocker {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             // macOS turns a slow tap off; it goes straight back on.
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            counts.reenabled += 1
             return true
         case .keyDown, .keyUp, .flagsChanged:
             if passesTyping, NSApp.isActive, NSApp.keyWindow is StandByWindow {
-                return type == .flagsChanged || !Self.leavesStandBy(event)
+                let passes = type == .flagsChanged || !Self.leavesStandBy(event)
+                if passes { counts.keysPassed += 1 } else { counts.keysStopped += 1 }
+                return passes
             }
             if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { onKey?() }
+            counts.keysStopped += 1
             return false
         default:
+            if type.rawValue == 14 { counts.specialKeysStopped += 1 } else { counts.gesturesStopped += 1 }
             return false
         }
     }

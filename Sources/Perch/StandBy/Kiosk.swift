@@ -31,6 +31,10 @@ final class Kiosk {
         isEngaged = true
         hotKeyMode = PushSymbolicHotKeyMode(OptionBits(kHIHotKeyModeAllDisabledExceptUniversalAccess))
         reassert()
+        debugLog(.standby, "kiosk on", [
+            "shortcuts off": .flag(hotKeyMode != nil), "active": .flag(NSApp.isActive),
+            "options took": .flag(NSApp.currentSystemPresentationOptions.contains(.disableProcessSwitching)),
+        ])
     }
 
     /// Back to the front with the options on, which lapse whenever another app gets there.
@@ -43,6 +47,7 @@ final class Kiosk {
     func disengage() {
         guard isEngaged else { return }
         isEngaged = false
+        debugLog(.standby, "kiosk off")
         NSApp.presentationOptions = []
         if let hotKeyMode { PopSymbolicHotKeyMode(hotKeyMode) }
         hotKeyMode = nil

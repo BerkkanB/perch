@@ -168,6 +168,7 @@ final class StayAwakeModule: PerchModule {
         guard !isBusy else { return }
 
         if on, let reason = guardViolation() {
+            debugLog(.awake, "not turned on: a guard says no", ["by": Self.logSource(source)])
             notice = ModuleNotice(kind: .warning, message: "Didn't turn on: \(reason).")
             context.hud.show(HUDMessage(symbol: "exclamationmark.triangle.fill", title: "Can't stay awake", value: reason, tint: Palette.danger))
             autoOff.cancel()
@@ -198,14 +199,30 @@ final class StayAwakeModule: PerchModule {
                 notice = nil
             }
             if source.announces { announce(source: source) }
+            debugLog(.awake, "switched", [
+                "on": .flag(on), "by": Self.logSource(source), "agents working": .flag(agentsAreWorking),
+                "password-free": .flag(context.access.isCurrent),
+            ])
         } catch PrivilegeError.cancelled {
+            debugLog(.awake, "password prompt cancelled", ["on": .flag(on)])
             if on { autoOff.cancel() }
         } catch {
+            debugLog(.awake, "switch failed", ["on": .flag(on), "error": .error(error)])
             if on { autoOff.cancel() }
             notice = ModuleNotice(kind: .error, message: error.localizedDescription)
             if source.announces {
                 context.hud.show(HUDMessage(symbol: "exclamationmark.triangle.fill", title: title, value: "Failed", tint: Palette.danger))
             }
+        }
+    }
+
+    /// Where a switch came from, for the debug log; an automatic one by its reason's kind only.
+    private static func logSource(_ source: ToggleSource) -> LogValue {
+        switch source {
+        case .ui: .word("switch")
+        case .shortcut: .word("shortcut")
+        case .menu: .word("menu")
+        case .automation: .word("automatic")
         }
     }
 

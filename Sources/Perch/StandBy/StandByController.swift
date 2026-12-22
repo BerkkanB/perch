@@ -14,9 +14,10 @@ import SwiftUI
 /// nothing to click first) or the password, and it holds the Mac like a kiosk meanwhile (see
 /// `Kiosk`): no app switching, Force Quit, Spotlight or Mission Control, and StandBy takes the
 /// front back from anything that gets there. Without Accessibility access it can't swallow the
-/// keyboard as a lock screen does, and force-quitting Perch still gets past it. After a while (10 minutes by default) it hands over to the real lock by
-/// turning the display off, and it closes itself whenever macOS locks or the Mac sleeps, so you
-/// never have to unlock twice.
+/// keyboard as a lock screen does, and force-quitting Perch still gets past it. After a while (10
+/// minutes by default) it hands over to the real lock by turning the display off, unless Stay
+/// Awake or Screen On is on. It closes itself whenever macOS locks or the Mac sleeps, so you never
+/// have to unlock twice.
 @MainActor
 final class StandByController {
     private let app: AppModel
@@ -59,7 +60,7 @@ final class StandByController {
         observers.append((distributed, distributed.addObserver(
             forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.hide(animated: false) }
+            MainActor.assumeIsolated { self?.hide(animated: false, reason: "macOS locked") }
         }))
         observers.append((.default, NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -70,7 +71,7 @@ final class StandByController {
         observers.append((workspace, workspace.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.hide(animated: false) }
+            MainActor.assumeIsolated { self?.hide(animated: false, reason: "sleep") }
         }))
     }
 
@@ -83,6 +84,17 @@ final class StandByController {
         guard !isShown else { return }
         isShown = true
         let requiresAuth = app.prefs.standbyRequiresAuth
+        let started = Date.now
+        defer {
+            debugLog(.standby, "shown", [
+                "on screen": .flag(onScreen), "from idle": .flag(fromIdle), "touch id": .flag(requiresAuth),
+                "screens": .number(NSScreen.screens.count), "took": .seconds(Date.now.timeIntervalSince(started)),
+                "active": .flag(NSApp.isActive), "kiosk": .flag(kiosk.isEngaged), "key blocking": .flag(inputBlocker.isRunning),
+                "accessibility": .flag(InputBlocker.isAllowed),
+            ])
+        }
+        // Snapshots pretend, to show the line about it.
+        if onScreen { app.inputBlockingAllowed = InputBlocker.isAllowed }
         let presentation = StandByPresentation()
         presentation.delay = fromIdle ? 0.6 : 0.15
         self.presentation = presentation
@@ -177,6 +189,8 @@ final class StandByController {
                 guard let self, self.isShown, let app, app != .current, app.activationPolicy == .regular else { return }
                 self.kiosk.reassert()
                 self.takeFocus()
+                // Not which app: that says what you use.
+                debugLog(.standby, "took the front back from another app", ["got it": .flag(NSApp.isActive)])
             }
         }
     }
@@ -252,6 +266,12 @@ final class StandByController {
                 guard !Task.isCancelled, let self, self.isShown else { return }
                 guard self.canListenForTouch else {
                     // It stopped listening when it lost focus; start afresh once it's back.
+                    if self.presentation.touchID != nil {
+                        debugLog(.standby, "touch id lost focus", [
+                            "active": .flag(NSApp.isActive), "key": .flag(self.contentWindow?.isKeyWindow ?? false),
+                            "visible": .flag(self.contentWindow?.occlusionState.contains(.visible) ?? false),
+                        ])
+                    }
                     self.presentation.touchID?.invalidate()
                     self.presentation.touchID = nil
                     self.takeFocus()
@@ -261,8 +281,10 @@ final class StandByController {
                 guard self.presentation.touchID == nil, quickFailures < 5 else { continue }
 
                 let context = LAContext()
-                guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
+                var unavailable: NSError?
+                guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &unavailable) else {
                     quickFailures += 1
+                    debugLog(.standby, "touch id unavailable", ["error": unavailable.map { .error($0) } ?? .word("-"), "tries": .number(quickFailures)])
                     continue
                 }
                 self.presentation.touchID = context
@@ -270,11 +292,16 @@ final class StandByController {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled else { return }
                 let started = Date.now
-                context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "close StandBy") { touched, _ in
+                debugLog(.standby, "touch id listening")
+                context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "close StandBy") { touched, error in
+                    let failure = error.map { LogValue.error($0) } ?? .word("-")
                     Task { @MainActor [weak self] in
                         guard let self, self.isShown, self.presentation.touchID === context else { return }
                         self.presentation.touchID = nil
-                        if touched { self.hide() } else { quickFailures = Date.now.timeIntervalSince(started) > 5 ? 0 : quickFailures + 1 }
+                        debugLog(.standby, "touch id ended", [
+                            "touched": .flag(touched), "error": failure, "after": .seconds(Date.now.timeIntervalSince(started)),
+                        ])
+                        if touched { self.hide(reason: "touch id") } else { quickFailures = Date.now.timeIntervalSince(started) > 5 ? 0 : quickFailures + 1 }
                     }
                 }
             }
@@ -290,15 +317,30 @@ final class StandByController {
 
     /// After `minutes`, lets the display turn off so macOS's real lock takes over; StandBy closes
     /// when the lock notification arrives. If macOS doesn't ask for a password, StandBy stays.
+    ///
+    /// Stay Awake and Screen On say the Mac should keep going, so the minutes only count while
+    /// both are off, and start over when they are.
     private func scheduleHandover(after minutes: Int) {
         handoverTask?.cancel()
         guard minutes > 0 else { return }
         handoverTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(minutes * 60))
-            guard !Task.isCancelled, let self, self.isShown else { return }
+            var countsFrom = Date.now
+            while true {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self, self.isShown else { return }
+                countsFrom = Self.handoverCountsFrom(countsFrom, keepsGoing: self.app.keepsGoing)
+                if Date.now.timeIntervalSince(countsFrom) >= TimeInterval(minutes * 60) { break }
+            }
+            guard let self else { return }
+            debugLog(.standby, "handing over to the macOS lock", ["after minutes": .number(minutes)])
             self.releaseDisplayAssertion()
             _ = await Shell.run("/usr/bin/pmset", ["displaysleepnow"])
         }
+    }
+
+    /// Since when the minutes until the macOS lock count.
+    nonisolated static func handoverCountsFrom(_ previous: Date, keepsGoing: Bool, now: Date = .now) -> Date {
+        keepsGoing ? now : previous
     }
 
     private func releaseDisplayAssertion() {
@@ -311,12 +353,13 @@ final class StandByController {
     func requestDismiss() {
         guard isShown, !isAuthenticating else { return }
         guard app.prefs.standbyRequiresAuth else {
-            hide()
+            hide(reason: "click or key")
             return
         }
 
         // The password is asked inside StandBy: the system's dialog would need StandBy to step
         // down, and anything could be clicked meanwhile.
+        debugLog(.standby, "password asked", ["touch id listening": .flag(presentation.touchID != nil)])
         isAuthenticating = true
         inputBlocker.passesTyping = true
         presentation.asksPassword = true
@@ -341,6 +384,7 @@ final class StandByController {
 
     private func cancelPassword() {
         guard isAuthenticating, !presentation.isCheckingPassword else { return }
+        debugLog(.standby, "password put away")
         passwordTimeout?.cancel()
         isAuthenticating = false
         inputBlocker.passesTyping = false
@@ -360,8 +404,10 @@ final class StandByController {
             if !isRight { try? await Task.sleep(for: .seconds(min(1 + wrongSoFar, 10))) }
             guard let self, self.isShown else { return }
             self.presentation.isCheckingPassword = false
+            // Right or wrong only, never the password or its length.
+            debugLog(.standby, "password checked", ["right": .flag(isRight), "wrong before": .number(wrongSoFar)])
             if isRight {
-                self.hide()
+                self.hide(reason: "password")
             } else {
                 self.presentation.wrongPasswords += 1
                 self.expirePassword()
@@ -378,8 +424,9 @@ final class StandByController {
 
     /// The content zooms toward you and fades, then the black lifts. `animated: false` closes at
     /// once, for when macOS locks or the Mac sleeps.
-    func hide(animated: Bool = true) {
+    func hide(animated: Bool = true, reason: StaticString = "other") {
         guard isShown else { return }
+        debugLog(.standby, "hidden", ["reason": .word(reason), "animated": .flag(animated)])
         isShown = false
         closedAt = .now
         app.isStandByShown = false
@@ -445,7 +492,9 @@ final class StandByController {
         idleTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.isShown, !UserSession.isScreenLocked, !self.app.power.isLidClosed else { return }
-                if Self.opensWhenIdle(idle: Self.idleSeconds, sinceClosed: Date.now.timeIntervalSince(self.closedAt), minutes: minutes) {
+                let idle = Self.idleSeconds, sinceClosed = Date.now.timeIntervalSince(self.closedAt)
+                if Self.opensWhenIdle(idle: idle, sinceClosed: sinceClosed, minutes: minutes) {
+                    debugLog(.standby, "opening when idle", ["idle": .seconds(idle), "since closed": .seconds(sinceClosed)])
                     self.show(fromIdle: true)
                 }
             }
