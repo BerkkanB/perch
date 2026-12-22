@@ -112,6 +112,7 @@ Perch can follow your Claude Code sessions in the notch, like the Dynamic Island
   work**): a glow, a thin line or small pills under the closed notch, one for each busy session: blue
   and slowly breathing while it works, larger and steady orange when it needs you. Picking a style
   shows it in the notch for a moment. Turn off what's beside the camera to have only the light.
+  In the open notch, each session has a faint glow of the same color.
 - **Approvals**: when Claude Code asks for permission, the notch opens with just that session: the
   whole command (long ones scroll) and **Allow** / **Deny**, or type what Claude should do instead.
   Settings → Agents can leave this to the agent's app while that's in front. "Answer in Claude" (or Ghostty, VS Code, … whichever

@@ -87,10 +87,12 @@ struct AgentSessionCard: View {
     let session: AgentSession
     let name: String
 
+    private static let lineSpacing: CGFloat = 3
+
     @State private var isHovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: Self.lineSpacing) {
             HStack(spacing: Layout.cardIndent - AgentCharacter.size.width) {
                 AgentMark(.manager(session.shownState), size: .card)
                     .frame(height: 22)
@@ -121,19 +123,20 @@ struct AgentSessionCard: View {
                 ApprovalBox(session: session, approval: approval)
                     .id(approval.id)
                     .padding(.leading, Layout.cardIndent)
-                    .padding(.top, 8)
+                    .padding(.top, 8 - Self.lineSpacing)
                     .transition(.opacity)
             } else if session.shownState == .waiting, let question = session.question {
                 TurnQuestionBox(session: session, question: question)
                     .padding(.leading, Layout.cardIndent)
-                    .padding(.top, 8)
+                    .padding(.top, 8 - Self.lineSpacing)
                     .transition(.opacity)
             }
         }
         .padding(.horizontal, Layout.rowInset)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(rowFill))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(rowFill).padding(StateGlow.inset))
+        .background(StateGlow(state: session.shownState, cornerRadius: 14))
         .contentShape(Rectangle())
         .onTapGesture { app.sessionClicked(session) }
         .allowsHitTesting(isInteractive || session.approval != nil)
@@ -197,13 +200,43 @@ struct AgentSessionRow: View {
         }
         .padding(.horizontal, Layout.rowInset)
         .frame(maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(isHovered || app.agents.selectedSessionID == session.id ? Ink.hover : .clear))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(isHovered || app.agents.selectedSessionID == session.id ? Ink.hover : .clear).padding(StateGlow.inset))
+        .background(StateGlow(state: session.shownState, cornerRadius: 12))
         .contentShape(Rectangle())
         .onTapGesture { app.sessionClicked(session) }
         .allowsHitTesting(isInteractive)
         .onHover { isHovered = $0 }
         .animation(Motion.hover, value: isHovered)
         .help(session.statusText)
+    }
+}
+
+/// A faint glow around a session in its state color, a little stronger when it needs you, like the
+/// light under the closed notch. None at rest, nor in StandBy, which stays plain.
+private struct StateGlow: View {
+    /// Room for the glow between neighboring rows.
+    static let inset: CGFloat = 3
+
+    @Environment(AppModel.self) private var app
+    let state: AgentSession.State
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        if !app.isStandByShown, state != .idle {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(.black)
+                .shadow(color: state.color.opacity(strength), radius: 4)
+                .padding(Self.inset)
+                .animation(.easeInOut(duration: 0.2), value: state)
+        }
+    }
+
+    private var strength: Double {
+        switch state {
+        case .waiting: 0.6
+        case .working, .background: 0.45
+        case .done, .idle: 0.25
+        }
     }
 }
 
