@@ -16,6 +16,11 @@ final class AppModel {
     let traffic: TrafficMonitor
     let access: PrivilegedAccess
     let loginItem = LoginItem()
+    let notifications = Notifications()
+    let updates: UpdateChecker
+    let characters = CharacterLibrary()
+    /// Yours, if you picked one and its file is there; nil for the owls.
+    var characterPack: CharacterPack? { prefs.ownCharacter.flatMap { characters.packs[$0] } }
     let hotKeys = HotKeyCenter.shared
     let agents: AgentCenter
 
@@ -40,9 +45,36 @@ final class AppModel {
         }
     }
 
+    /// The notch shows sample agents while the tour asks how it should look, counting the turns they
+    /// take; nil the rest of the time.
+    private(set) var showcaseTurn: Int?
+    @ObservationIgnored private var showcase: Task<Void, Never>?
+
+    /// Also starts it over, so what you just picked shows at once.
+    func startShowcase() {
+        showcase?.cancel()
+        showcaseTurn = 0
+        showcase = Task { [weak self] in
+            // Not for good: a tour left open would keep your own agents out of the notch.
+            for turn in 1...60 {
+                try? await Task.sleep(for: .seconds(3.5))
+                guard !Task.isCancelled else { return }
+                self?.showcaseTurn = turn
+            }
+            self?.showcaseTurn = nil
+        }
+    }
+
+    func stopShowcase() {
+        showcase?.cancel()
+        if showcaseTurn != nil { showcaseTurn = nil }
+    }
+
     // Hooks the AppDelegate fills in, so views can reach windows they don't own.
     @ObservationIgnored var openSettings: () -> Void = {}
     @ObservationIgnored var openSettingsTab: (SettingsTab) -> Void = { _ in }
+    /// The welcome tour, which asks for every permission.
+    @ObservationIgnored var openTour: () -> Void = {}
     @ObservationIgnored var toggleMenu: () -> Void = {}
     @ObservationIgnored var openStandBy: () -> Void = {}
     @ObservationIgnored var closeTransientUI: () -> Void = {}
@@ -52,6 +84,7 @@ final class AppModel {
         access = PrivilegedAccess(prefs: prefs)
         agents = AgentCenter(prefs: prefs, hud: hud)
         traffic = TrafficMonitor(prefs: prefs, system: system, hud: hud)
+        updates = UpdateChecker(prefs: prefs, notifications: notifications)
 
         let context = ModuleContext(prefs: prefs, access: access, power: power, hud: hud, defaults: defaults)
         stayAwake = StayAwakeModule(context: context)
@@ -70,6 +103,11 @@ final class AppModel {
     var primary: any PerchModule { modules[0] }
     var secondary: [any PerchModule] { Array(modules.dropFirst()) }
 
+    /// Stay Awake or Screen On is on, so nothing here should turn the display off by itself.
+    var keepsGoing: Bool {
+        stayAwake.isOn || modules.contains { $0 is ScreenOnModule && $0.isOn }
+    }
+
     func start() {
         power.start()
         system.start()
@@ -79,6 +117,16 @@ final class AppModel {
         if !CommandLine.arguments.contains("--snapshot") {
             agents.start()
             traffic.start()
+            if updates.isFirstLaunchOfUpdate() {
+                // Kept: Stay Awake often comes on for the agents in the same moment.
+                hud.show(HUDMessage(symbol: "checkmark.circle.fill", title: "Perch", value: "updated to \(updates.current)", tint: Palette.good), for: 4, keep: true)
+            }
+            noticeLostAccess()
+            updates.isStandByShown = { [weak self] in self?.isStandByShown ?? false }
+            updates.start()
+            characters.start()
+            PerchCommand.install()
+            PerchCommand.onChange { [weak self] in self?.reloadSettings() }
             observeChanges { [weak self] in
                 guard let self else { return }
                 let areWorking = agents.isGettingWorkDone
@@ -89,7 +137,22 @@ final class AppModel {
 
     /// StandBy may stop keys and gestures (Accessibility). macOS doesn't announce changes, so
     /// it's read again whenever the notch opens or the setup asks.
-    var inputBlockingAllowed = InputBlocker.isAllowed
+    var inputBlockingAllowed = InputBlocker.isAllowed {
+        didSet { if inputBlockingAllowed { prefs.hadInputBlocking = true } }
+    }
+    /// It was allowed, and isn't since this launch.
+    private(set) var lostInputBlocking = false
+
+    /// Releases aren't signed by a known developer, so to macOS each one is another app, and the
+    /// access stays with the old one. Says so once instead of leaving StandBy open to keys.
+    private func noticeLostAccess() {
+        lostInputBlocking = prefs.hadInputBlocking && !inputBlockingAllowed
+        if lostInputBlocking {
+            debugLog(.setup, "accessibility access lost")
+            prefs.setupPutOff = false
+        }
+        prefs.hadInputBlocking = inputBlockingAllowed
+    }
 
     /// What's left to set up: Claude Code connected, and for StandBy's Touch ID lock, the
     /// keyboard. The notch offers it until it's done or put off.
@@ -108,12 +171,26 @@ final class AppModel {
         }
     }
 
+    /// The `perch` command saved settings: take over what's different, and say so in the notch,
+    /// since it may have been an agent.
+    private func reloadSettings() {
+        characters.reload()
+        let saved = Preferences()
+        var changed = false
+        for option in SettingsOption.all where option.get(saved) != option.get(prefs) {
+            try? option.set(prefs, option.get(saved))
+            changed = true
+        }
+        debugLog(.app, "settings changed by the command", ["changed": .flag(changed)])
+        if changed { hud.show(HUDMessage(symbol: "slider.horizontal.3", title: "Settings", value: "changed", tint: Palette.stayAwake), for: 2.5) }
+    }
+
     // MARK: Agent sessions
 
     /// A click on a session: one that waits for you opens in its app, where you answer; any other
     /// lists its agents and steps.
     func sessionClicked(_ session: AgentSession) {
-        if session.shownState == .waiting {
+        if session.state == .waiting {
             openInApp(session)
         } else {
             withAnimation(Motion.hover) { agents.toggleDetails(of: session.id) }
@@ -203,9 +280,9 @@ final class AppModel {
         guard !isStandByShown, let request = requestTakingShortcuts,
               agents.openingApproval?.approval?.id == request.approval.id else { return }
         switch action {
-        case .allow: agents.decide(request.sessionID, allow: true)
-        case .deny: agents.decide(request.sessionID, allow: false)
-        case .later: agents.answerLater(request.sessionID)
+        case .allow: agents.decide(request.sessionID, request: request.approval.id, allow: true)
+        case .deny: agents.decide(request.sessionID, request: request.approval.id, allow: false)
+        case .later: agents.answerLater(request.sessionID, request: request.approval.id)
         case .answerInApp: agents.answerInApp(request.sessionID)
         }
     }
