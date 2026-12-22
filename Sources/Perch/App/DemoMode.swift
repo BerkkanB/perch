@@ -5,6 +5,7 @@ import Carbon.HIToolbox
 ///   --demo-notch idle|badge|hud|expanded   pins the notch in that state
 ///   --demo-menu                            opens the menu bar panel
 ///   --snapshot <dir>                       captures every window and state to PNGs, then quits
+///   --setup-only                           with --snapshot, only the tour and the update messages
 @MainActor
 enum DemoMode {
     static func apply(
@@ -13,7 +14,8 @@ enum DemoMode {
         notch: NotchController,
         statusItem: StatusItemController,
         settings: SettingsWindowController,
-        standby: StandByController
+        standby: StandByController,
+        tour: TourWindowController
     ) {
         #if DEBUG
         func value(after flag: String) -> String? {
@@ -34,6 +36,14 @@ enum DemoMode {
                 exit(0)
             }
         }
+        // Takes the update that's really out, click included: for a throwaway copy built as an
+        // older version (VERSION=0.0.1 ./scripts/build-app.sh).
+        if arguments.contains("--test-update") {
+            Task {
+                while model.updates.stage != .ready { try? await Task.sleep(for: .milliseconds(200)) }
+                model.updates.proceed()
+            }
+        }
         if let path = value(after: "--test-standby") {
             Task {
                 await StandByCheck.run(standby, reportTo: path)
@@ -42,7 +52,11 @@ enum DemoMode {
         }
         if let directory = value(after: "--snapshot") {
             Task {
-                await Snapshotter(directory: directory).run(model: model, notch: notch, statusItem: statusItem, settings: settings, standby: standby)
+                let snapshotter = Snapshotter(directory: directory)
+                await snapshotter.captureSetup(model: model, notch: notch, statusItem: statusItem, settings: settings, standby: standby, tour: tour)
+                if !arguments.contains("--setup-only") {
+                    await snapshotter.run(model: model, notch: notch, statusItem: statusItem, settings: settings, standby: standby)
+                }
                 exit(0)
             }
         }
@@ -270,6 +284,72 @@ private struct Snapshotter {
         try? page.write(to: URL(fileURLWithPath: directory).appendingPathComponent("characters.html"), atomically: true, encoding: .utf8)
     }
 
+    /// StandBy without Accessibility access, whatever this Mac has.
+    func captureStandByWarning(model: AppModel, standby: StandByController) async {
+        let allowed = model.inputBlockingAllowed
+        model.inputBlockingAllowed = false
+        standby.show(onScreen: false)
+        await wait(1600)
+        capture(standby.contentWindow, as: "standby-warning", background: nil)
+        standby.hide(animated: false)
+        model.inputBlockingAllowed = allowed
+    }
+
+    /// Every pane, tall enough to show all of it, in light and in dark. Off screen.
+    private func captureSettings(_ settings: SettingsWindowController, prefix: String) async {
+        settings.show(onScreen: false)
+        settings.window?.setContentSize(NSSize(width: 760, height: 1000))
+        // One with the window active, for a moment: controls are gray in one that isn't.
+        settings.show(tab: .notch, onScreen: false)
+        NSApp.activate(ignoringOtherApps: true)
+        settings.window?.makeKey()
+        await wait(600)
+        capture(settings.window, as: "\(prefix)-active", background: nil)
+        NSApp.deactivate()
+        for dark in [false, true] {
+            settings.window?.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for tab in SettingsTab.allCases {
+                settings.show(tab: tab, onScreen: false)
+                await wait(450)
+                let name = tab.title.lowercased().replacingOccurrences(of: " ", with: "-")
+                capture(settings.window, as: "\(prefix)-\(name)\(dark ? "-dark" : "")", background: nil)
+            }
+        }
+        settings.window?.close()
+    }
+
+    /// The welcome tour page by page, and a new version in the notch, the menu and Settings.
+    func captureSetup(model: AppModel, notch: NotchController, statusItem: StatusItemController, settings: SettingsWindowController, standby: StandByController, tour: TourWindowController) async {
+        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        await wait(1200)
+        model.characters.reload()
+        for step in TourStep.allCases {
+            tour.show(step: step, onScreen: false)
+            await wait(900)
+            capture(tour.window, as: "tour-\(step.rawValue)-\(step)", background: nil)
+            if step == .notch { capture(notch.canvasWindow, as: "tour-notch-above", background: .desktop) }
+        }
+        tour.window?.close()
+        await captureStandByWarning(model: model, standby: standby)
+
+        model.updates.simulate(
+            .init(version: "9.9.9", download: URL(string: UpdateChecker.releases)!, sha256: String(repeating: "0", count: 64)), stage: .ready
+        )
+        notch.model.forcedPhase = .badge
+        await wait(900)
+        capture(notch.canvasWindow, as: "update-badge", background: .menuBar)
+        notch.model.forcedPhase = .expanded
+        await wait(900)
+        capture(notch.canvasWindow, as: "update-notch", background: .menuBar)
+        notch.model.forcedPhase = nil
+        statusItem.showPanel()
+        await wait(700)
+        capture(statusItem.panelWindow, as: "update-menu", background: .desktop)
+        statusItem.closePanel()
+        await captureSettings(settings, prefix: "setup-settings")
+        model.updates.simulate(nil)
+    }
+
     func run(model: AppModel, notch: NotchController, statusItem: StatusItemController, settings: SettingsWindowController, standby: StandByController) async {
         try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
         await wait(1200)
@@ -365,8 +445,11 @@ private struct Snapshotter {
             TrafficLog(previewDays: [DayTraffic(day: today, received: 3_240_000_000, sent: 412_000_000, apps: Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) }))]),
             showsApps: true
         )
-        await wait(500)
-        capture(notch.canvasWindow, as: "notch-expanded-traffic", background: .menuBar)
+        // In the menu: the notch leaves these tiles out unless you turn them on.
+        statusItem.showPanel()
+        await wait(700)
+        capture(statusItem.panelWindow, as: "menu-traffic", background: .desktop)
+        statusItem.closePanel()
         model.traffic.showsApps = false
         model.system.start()
 
@@ -389,16 +472,19 @@ private struct Snapshotter {
 
         captureCharacters()
 
-        // Coding agent sessions, from simulated hook events.
+        // Coding agent sessions, from simulated hook events: a made-up team that flies satellites. The
+        // README's pictures are some of these.
         let ghostty = ["__CFBundleIdentifier": "com.mitchellh.ghostty"]
         let terminal = ["__CFBundleIdentifier": "com.apple.Terminal"]
         let agents = model.agents
-        agents.simulate(["hook_event_name": "SessionStart", "session_id": "a", "cwd": "/code/auth-service"], environment: ghostty)
-        agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "fix the auth bug in middleware"])
-        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Write", "tool_input": ["file_path": "/code/auth-service/middleware.ts"]])
-        agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "b", "cwd": "/code/backend", "prompt": "run the server and watch logs"], environment: terminal)
-        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "b", "tool_name": "Bash", "tool_input": ["command": "npm run dev"]])
-        agents.simulate(["hook_event_name": "Stop", "session_id": "c", "cwd": "/code/queries"], environment: ghostty)
+        // First, so the closed notch shows the one that starts last, at work.
+        agents.simulate(["hook_event_name": "Stop", "session_id": "c", "cwd": "/code/ground-stations"], environment: ghostty)
+        agents.simulate(["hook_event_name": "SessionStart", "session_id": "a", "cwd": "/code/satellite-beams"], environment: ghostty)
+        agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "fix the handover between two satellites"])
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Write", "tool_input": ["file_path": "/code/satellite-beams/handover.py"]])
+        agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "b", "cwd": "/code/starlink", "prompt": "get the next 60 satellites to their orbit"], environment: terminal)
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "b", "tool_name": "Bash", "tool_input": ["command": "make simulate"]])
+        model.hud.dismiss()
         agents.simulateUsage(AgentUsage(
             fiveHour: .init(usedPercent: 11, resetsAt: .now.addingTimeInterval(4 * 3600 + 60)),
             sevenDay: .init(usedPercent: 2, resetsAt: .now.addingTimeInterval(6 * 3600 + 60))
@@ -407,12 +493,12 @@ private struct Snapshotter {
         await wait(900)
         capture(notch.canvasWindow, as: "glance-working", background: .menuBar)
         // Thinking: the dot grid steps while the agent has nothing to show yet.
-        agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "fix the auth bug in middleware"])
+        agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "fix the handover between two satellites"])
         for index in 0..<6 {
             await wait(180)
             capture(notch.canvasWindow, as: "glance-thinking-\(index)", background: .menuBar)
         }
-        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Write", "tool_input": ["file_path": "/code/auth-service/middleware.ts"]])
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Write", "tool_input": ["file_path": "/code/satellite-beams/handover.py"]])
         // More sessions than fit, folded and all.
         notch.model.forcedPhase = .expanded
         for index in 0..<5 { agents.simulate(["hook_event_name": "Stop", "session_id": "m\(index)", "cwd": "/code/project-\(index)"]) }
@@ -427,7 +513,7 @@ private struct Snapshotter {
 
         // A turn that ended with a question.
         agents.simulate(["hook_event_name": "PreToolUse", "session_id": "c", "tool_name": "mcp__ccd_turn__wrap_up", "tool_input": [
-            "recap": "The flaky test waited on a fixed sleep; it now waits for the server to be ready. All tests pass. Nothing is committed.",
+            "recap": "The flaky test waited on a fixed sleep; it now waits for the antenna to answer. All tests pass. Nothing is committed.",
             "ask": "Commit and push the fix?",
             "actions": [["label": "Yes, push"], ["label": "Not now"]],
         ]])
@@ -441,11 +527,11 @@ private struct Snapshotter {
         agents.dismissQuestion(of: "claude:c")
 
         // With other busy agents, "+N" has room of its own.
-        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "c", "tool_name": "Read", "tool_input": ["file_path": "/code/queries/a.sql"]])
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "c", "tool_name": "Read", "tool_input": ["file_path": "/code/ground-stations/antenna.py"]])
         for id in ["a", "b", "c"] {
             agents.simulate(["hook_event_name": "PreToolUse", "session_id": id, "tool_name": "mcp__ccd_turn__update_plan", "tool_input": [
-                "intro": "I'll find the failing test first, then fix the middleware and run the whole suite.",
-                "items": [["content": "Fix the token check", "status": "in_progress"], ["content": "Run the whole suite", "status": "pending"]],
+                "intro": "I'll find the failing test first, then fix the handover and run the whole suite.",
+                "items": [["content": "Fix the beam switch", "status": "in_progress"], ["content": "Run the whole suite", "status": "pending"]],
             ]])
         }
         notch.model.forcedPhase = .badge
@@ -455,12 +541,12 @@ private struct Snapshotter {
 
         // Only one busy agent, so its turn doesn't end: its plan scrolls, then its subagents run on.
         agents.simulate(["hook_event_name": "Stop", "session_id": "b"])
-        for (name, intro) in [("long", "I'll find the failing test first, then fix the middleware and run the whole suite."), ("short", "Fixing the middleware.")] {
+        for (name, intro) in [("long", "I'll find the failing test first, then fix the handover and run the whole suite."), ("short", "Fixing the handover.")] {
             agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__update_plan", "tool_input": [
                 "intro": intro,
                 "items": [
                     ["content": "Find the failing test", "status": "completed"],
-                    ["content": "Fix the token check", "status": "in_progress"],
+                    ["content": "Fix the beam switch", "status": "in_progress"],
                     ["content": "Run the whole suite", "status": "pending"],
                 ],
             ]])
@@ -485,63 +571,92 @@ private struct Snapshotter {
         notch.model.forcedPhase = .expanded
         await wait(900)
         capture(notch.canvasWindow, as: "notch-background", background: .menuBar)
-        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "agent_id": "x", "agent_type": "Explore", "tool_name": "Read", "tool_input": ["file_path": "/code/auth-service/token.ts"]])
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "agent_id": "x", "agent_type": "Explore", "tool_name": "Read", "tool_input": ["file_path": "/code/satellite-beams/antenna.py"]])
         agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__update_plan", "tool_input": ["items": [
             ["content": "Find the failing test", "status": "completed"],
-            ["content": "Fix the token check", "status": "in_progress"],
+            ["content": "Fix the beam switch", "status": "in_progress"],
             ["content": "Run the whole suite", "status": "pending"],
         ]]])
         agents.selectedSessionID = "claude:a"
         agents.simulate(
-            title: "Fix the login bug",
-            shells: [.init(task: "Dev server", pid: 1, startedAt: .now.addingTimeInterval(-7400), ports: [3000], memory: 240_000_000)],
+            title: "Fix the satellite handover",
+            shells: [.init(task: "Telemetry stream", pid: 1, startedAt: .now.addingTimeInterval(-7400), ports: [3000], memory: 240_000_000)],
             in: "claude:a",
-            leftovers: [.init(task: "next dev --turbo", pid: 2, startedAt: .now.addingTimeInterval(-90_000), ports: [3001], memory: 1_900_000_000)]
+            leftovers: [.init(task: "orbit-viewer --live", pid: 2, startedAt: .now.addingTimeInterval(-90_000), ports: [3001], memory: 1_900_000_000)]
         )
         await wait(900)
         capture(notch.canvasWindow, as: "notch-details", background: .menuBar)
         agents.selectedSessionID = nil
         agents.simulate(shells: [], in: "claude:a")
         for id in ["x", "y"] { agents.simulate(["hook_event_name": "SubagentStop", "session_id": "a", "agent_id": id]) }
-        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Write", "tool_input": ["file_path": "/code/auth-service/middleware.ts"]])
-        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "b", "tool_name": "Bash", "tool_input": ["command": "npm run dev"]])
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Write", "tool_input": ["file_path": "/code/satellite-beams/handover.py"]])
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "b", "tool_name": "Bash", "tool_input": ["command": "make simulate"]])
         await wait(900)
         capture(notch.canvasWindow, as: "notch-agents", background: .menuBar)
 
         agents.simulate(["hook_event_name": "PermissionRequest", "session_id": "b", "tool_name": "Bash", "tool_input": [
-            "command": "npm install lodash --save &&\n  npm run build -- --mode production &&\n  git add -A && git commit -m \"Add lodash and rebuild the production bundle\" &&\n  git push origin main",
-            "description": "Install lodash, rebuild and push",
+            "command": "make simulate SATELLITES=60 ORBIT=550km &&\n  ./plan-burns --avoid-debris --out burns.json &&\n  git add burns.json && git commit -m \"Raise 60 satellites to 550 km\" &&\n  git push origin main",
+            "description": "Simulate, plan the burns and push",
         ]])
         await wait(1500)
         capture(notch.canvasWindow, as: "notch-approval", background: .menuBar)
         notch.model.forcedPhase = .badge
         await wait(900)
         capture(notch.canvasWindow, as: "glance-waiting", background: .menuBar)
+        // One finishes while the other asks: green for it, and "+1" and the other's light in orange.
+        agents.simulate(["hook_event_name": "Stop", "session_id": "a"])
+        for (name, phase) in [("message", NotchModel.Phase.hud), ("badge", .badge)] {
+            notch.model.forcedPhase = phase
+            await wait(1600)
+            capture(notch.canvasWindow, as: "glance-done-others-\(name)", background: .menuBar)
+        }
+        model.hud.dismiss()
+        agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Write", "tool_input": ["file_path": "/code/satellite-beams/handover.py"]])
         notch.model.forcedPhase = .expanded
+        agents.decide("claude:b", allow: true)
 
         agents.simulate(["hook_event_name": "PermissionRequest", "session_id": "b", "tool_name": "AskUserQuestion", "tool_input": ["questions": [
             [
-                "question": "Which version bump should I use for this release?",
-                "header": "Version",
+                "question": "Which orbit should the 60 new satellites go to?",
+                "header": "Orbit",
                 "multiSelect": false,
                 "options": [
-                    ["label": "Minor (1.4.0)", "description": "New features: the agents panel and StandBy. Nothing that worked before breaks."],
-                    ["label": "Patch (1.3.1)", "description": "Only if you'd rather ship the fixes now and the features later."],
-                    ["label": "Major (2.0.0)", "description": "Signals a big change, though nothing is incompatible."],
+                    ["label": "550 km, 53°", "description": "Next to the ones already up there, so handovers stay short. Fills the gap over Europe."],
+                    ["label": "570 km, 70°", "description": "Better coverage in the north, with fewer satellites overhead."],
+                    ["label": "560 km, 97.6°", "description": "Over the poles, for ships and planes far from any ground station."],
                 ],
             ],
             [
-                "question": "What should the release notes cover?",
-                "header": "Notes",
+                "question": "What should the launch report cover?",
+                "header": "Report",
                 "multiSelect": true,
                 "options": [
-                    ["label": "New features", "description": "Agents in the notch, StandBy, Sleep Now"],
-                    ["label": "Fixes", "description": "Session order, long approvals"],
-                    ["label": "Known issues", "description": ""],
+                    ["label": "Coverage", "description": "Speed and gaps, country by country"],
+                    ["label": "Collision risk", "description": "Everything that passes within 5 km"],
+                    ["label": "Fuel left", "description": ""],
+                ],
+            ],
+            [
+                "question": "When should the burns start?",
+                "header": "Timing",
+                "multiSelect": false,
+                "options": [
+                    ["label": "Now", "description": "The simulation passes."],
+                    ["label": "Next orbit", "description": "In 95 minutes, with a ground station in view."],
                 ],
             ],
         ]]])
         await wait(900)
+        capture(notch.canvasWindow, as: "notch-question-first", background: .menuBar)
+        if let approval = agents.pendingApproval?.approval {
+            agents.changeDraft(of: approval) {
+                $0.pick("550 km, 53°", for: approval.questions[0])
+                $0.pick("Coverage", for: approval.questions[1])
+                $0.pick("Collision risk", for: approval.questions[1])
+                $0.page = 1
+            }
+        }
+        await wait(600)
         capture(notch.canvasWindow, as: "notch-question", background: .menuBar)
 
         // Menu bar panel.
@@ -574,15 +689,15 @@ private struct Snapshotter {
         await wait(800)
         capture(standby.contentWindow, as: "standby", background: nil)
         agents.dismiss("claude:b")
-        for (id, type, task) in [("x", "Explore", "Find where tokens expire"), ("y", "Plan", "Plan the migration")] {
+        for (id, type, task) in [("x", "Explore", "Find where handovers drop"), ("y", "Plan", "Plan the new beam map")] {
             agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "Agent", "tool_input": ["description": task, "subagent_type": type]])
             agents.simulate(["hook_event_name": "SubagentStart", "session_id": "a", "agent_id": id, "agent_type": type])
         }
         agents.simulate(["hook_event_name": "PreToolUse", "session_id": "a", "tool_name": "mcp__ccd_turn__update_plan", "tool_input": [
-            "intro": "I'll find where tokens expire, plan the migration, then fix the check and run every test.",
+            "intro": "I'll find where handovers drop, plan the beam map, then fix the switch and run every test.",
             "items": [
                 ["content": "Find the failing test", "status": "completed"],
-                ["content": "Fix the token check", "status": "in_progress"],
+                ["content": "Fix the beam switch", "status": "in_progress"],
                 ["content": "Run the whole suite", "status": "pending"],
             ],
         ]])
@@ -598,12 +713,7 @@ private struct Snapshotter {
         for id in ["claude:a", "claude:b", "claude:c"] { agents.dismiss(id) }
 
         // Settings tabs.
-        for tab in SettingsTab.allCases {
-            settings.show(tab: tab)
-            await wait(700)
-            capture(settings.window, as: "settings-\(tab.title.lowercased().replacingOccurrences(of: " ", with: "-"))", background: nil)
-        }
-        settings.window?.close()
+        await captureSettings(settings, prefix: "settings")
         print("Snapshots written to \(directory)")
     }
 
