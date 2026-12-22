@@ -61,6 +61,8 @@ final class NotchController {
             let badgeWidth = model.bodySize(for: .badge).width
             let hudWidth = model.bodySize(for: .hud).width
             let openHeight = model.bodySize(for: .expanded).height
+            let light = model.light
+            let lightStyle = app.prefs.notchLight
             let busyAgents = app.agents.activeSessions.count
             let doneMessage = app.hud.current.flatMap { $0.isDone ? $0.id : nil }
             DispatchQueue.main.async {
@@ -76,6 +78,7 @@ final class NotchController {
                     self.glowWhenOut()
                 }
                 self.shownHUDWidth = hudWidth
+                self.canvasView?.setLight(light, style: lightStyle, visible: target != .expanded)
                 if openHeight != self.shownOpenHeight {
                     self.resizeOpen(from: self.shownOpenHeight, to: openHeight, staysOpen: target == .expanded)
                 }
@@ -270,12 +273,14 @@ final class NotchController {
         let size = model.bodySize(for: phase)
         let radii = model.radii(for: phase)
         canvasView?.layoutSubtreeIfNeeded()
+        canvasView?.cameraHeight = model.geometry.notchHeight
         canvasView?.setShape(
             width: size.width, height: size.height,
             topRadius: radii.top, bottomRadius: radii.bottom,
             spring: nil
         )
         canvasView?.setShadow(visible: phase == .expanded)
+        canvasView?.setLight(model.light, style: app.prefs.notchLight, visible: phase != .expanded)
         model.contentPhase = phase
     }
 

@@ -920,6 +920,55 @@ final class AgentPlanTests: XCTestCase {
     }
 
     @MainActor
+    func testTheLightHasAPartForEachBusyAgent() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let app = AppModel(defaults: defaults)
+        app.prefs.setupPutOff = true
+        app.prefs.notchShowsAgentActivity = false
+        let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1500, height: 900), notchWidth: 180, notchHeight: 32))
+        for id in ["b", "a"] {
+            app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": id, "cwd": "/code/\(id)", "prompt": "go"])
+        }
+        XCTAssertEqual(model.light, [], "off by default")
+
+        app.prefs.notchLight = .glow
+        XCTAssertEqual(Preferences(defaults: defaults).notchLight, .glow, "kept for the next launch")
+        XCTAssertEqual(model.light.map(\.id), ["claude:b", "claude:a"], "in the order they started")
+        XCTAssertEqual(model.targetPhase, .idle, "nothing beside the camera")
+
+        app.agents.simulate(["hook_event_name": "PreToolUse", "session_id": "b", "tool_name": "mcp__ccd_turn__wrap_up", "tool_input": ["recap": "Done.", "ask": "Ship it?"]])
+        app.agents.simulate(["hook_event_name": "Stop", "session_id": "b"])
+        XCTAssertEqual(model.light.map(\.state), [.waiting, .working])
+        app.agents.simulate(["hook_event_name": "Stop", "session_id": "a"])
+        XCTAssertEqual(model.light, [NotchLightPart(id: "claude:b", state: .waiting)])
+
+        for index in 0..<8 {
+            app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "n\(index)", "cwd": "/code/n", "prompt": "go"])
+        }
+        XCTAssertEqual(model.light.count, NotchModel.maxLightParts)
+        XCTAssertTrue(model.light.contains { $0.state == .waiting }, "one that needs you keeps its part")
+
+        app.previewNotchLight()
+        XCTAssertEqual(model.light, NotchLightPart.sample, "a style just picked shows with samples")
+        app.prefs.notchLight = .off
+        XCTAssertEqual(model.light, [])
+    }
+
+    @MainActor
+    func testEveryLightStyleFitsUnderTheNotch() {
+        for style in NotchLightStyle.allCases where style != .off {
+            for count in 1...NotchModel.maxLightParts {
+                let frames = NotchLight.frames(style: style, states: Array(repeating: .waiting, count: count), width: 175)
+                XCTAssertEqual(frames.count, count)
+                let all = frames.flatMap { $0 }
+                XCTAssertGreaterThanOrEqual(all.map(\.minX).min() ?? -.infinity, -97, "\(style) \(count)")
+                XCTAssertLessThanOrEqual(all.map(\.maxX).max() ?? .infinity, 97, "\(style) \(count)")
+                XCTAssertEqual(frames.map { $0[0].midX }, frames.map { $0[0].midX }.sorted(), "in order")
+            }
+        }
+    }
+
+    @MainActor
     func testOwlsAreTheDefaultLookAndDotsCountTheWorkers() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
         let app = AppModel(defaults: defaults)

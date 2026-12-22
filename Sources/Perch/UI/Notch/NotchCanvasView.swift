@@ -24,6 +24,12 @@ final class NotchCanvasView: NSView {
     /// Casts a colored glow around the shape now and then; itself invisible.
     private let glowLayer = CALayer()
 
+    /// The light under the notch while agents work.
+    private let light = NotchLight()
+
+    /// The camera housing's height: the light shows below it, as the closed shape is a little shorter.
+    var cameraHeight: CGFloat = 0
+
     /// Flares are drawn at this radius and scaled to the current one.
     private static let flareReference: CGFloat = 12
 
@@ -88,6 +94,7 @@ final class NotchCanvasView: NSView {
         }
 
         shapeRoot.addSublayer(glowLayer)
+        shapeRoot.addSublayer(light.root)
         shapeRoot.addSublayer(body)
         shapeRoot.addSublayer(leftFlare)
         shapeRoot.addSublayer(rightFlare)
@@ -105,9 +112,11 @@ final class NotchCanvasView: NSView {
             body.position = top
             contentMask.position = top
             glowLayer.position = top
+            light.root.frame = bounds
             leftFlare.position = CGPoint(x: top.x - bodyWidth / 2, y: top.y)
             rightFlare.position = CGPoint(x: top.x + bodyWidth / 2, y: top.y)
         }
+        moveLight(spring: nil)
     }
 
     // MARK: Changing the shape
@@ -135,6 +144,7 @@ final class NotchCanvasView: NSView {
                 animate(layer, "bounds.size.height", to: height, spring: spring)
             }
         }
+        if width != nil || height != nil { moveLight(spring: spring) }
         if let bottomRadius {
             for layer in [body, contentMask] {
                 animate(layer, "cornerRadius", to: bottomRadius, spring: spring)
@@ -169,6 +179,18 @@ final class NotchCanvasView: NSView {
         glowLayer.add(bloom, forKey: "glow")
     }
 
+    /// Lights up under the notch, with a part for each agent.
+    func setLight(_ parts: [NotchLightPart], style: NotchLightStyle, visible: Bool) {
+        light.show(parts, style: style, visible: visible)
+    }
+
+    private func moveLight(spring: Spring?) {
+        light.follow(
+            midX: bounds.midX, shapeEdge: bounds.maxY - bodyHeight, cameraEdge: bounds.maxY - cameraHeight,
+            width: bodyWidth, spring: spring
+        )
+    }
+
     /// Fades the drop shadow, built from the body's final outline so it costs one cheap pass.
     func setShadow(visible: Bool) {
         if visible {
@@ -191,11 +213,28 @@ final class NotchCanvasView: NSView {
     // MARK: Helpers
 
     private func animate(_ layer: CALayer, _ keyPath: String, to value: CGFloat, spring: Spring?) {
-        let current = (layer.presentation() ?? layer).value(forKeyPath: keyPath)
-        withoutActions { layer.setValue(value, forKeyPath: keyPath) }
+        layer.move(keyPath, to: value, spring: spring)
+    }
+
+    private func withoutActions(_ changes: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        changes()
+        CATransaction.commit()
+    }
+}
+
+extension CALayer {
+    /// Moves one value from what is on screen now to `value`. Without a spring it jumps.
+    func move(_ keyPath: String, to value: CGFloat, spring: NotchCanvasView.Spring?) {
+        let current = (presentation() ?? self).value(forKeyPath: keyPath)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        setValue(value, forKeyPath: keyPath)
+        CATransaction.commit()
 
         guard let spring else {
-            layer.removeAnimation(forKey: keyPath)
+            removeAnimation(forKey: keyPath)
             return
         }
         let animation = CASpringAnimation(perceptualDuration: spring.response, bounce: spring.bounce)
@@ -204,13 +243,6 @@ final class NotchCanvasView: NSView {
         animation.toValue = value
         animation.duration = animation.settlingDuration
         animation.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-        layer.add(animation, forKey: keyPath)
-    }
-
-    private func withoutActions(_ changes: () -> Void) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        changes()
-        CATransaction.commit()
+        add(animation, forKey: keyPath)
     }
 }
