@@ -154,6 +154,60 @@ final class AppModel {
         hotKeys.set(Self.standbyShortcutName, combo: prefs.shortcut(for: Self.standbyShortcutName, fallback: nil)) { [weak self] in
             self?.openStandBy()
         }
+        registerApprovalShortcuts()
+    }
+
+    // MARK: Approval shortcuts
+
+    /// The request the notch opened for, while its buttons work from the keyboard. Only then are
+    /// their shortcuts registered, so the same keys keep working in other apps the rest of the time.
+    @ObservationIgnored private var requestTakingShortcuts: (sessionID: String, approval: PendingApproval)?
+
+    /// The button's shortcut, if you set one that no other of these buttons has.
+    func shortcut(for action: ApprovalAction) -> KeyCombo? {
+        guard let combo = storedShortcut(for: action) else { return nil }
+        return ApprovalAction.allCases.contains { $0 != action && storedShortcut(for: $0) == combo } ? nil : combo
+    }
+
+    var hasSameApprovalShortcuts: Bool {
+        ApprovalAction.allCases.contains { storedShortcut(for: $0) != nil && shortcut(for: $0) == nil }
+    }
+
+    private func storedShortcut(for action: ApprovalAction) -> KeyCombo? {
+        prefs.shortcut(for: action.shortcutName, fallback: nil)
+    }
+
+    func startApprovalShortcuts(for approval: PendingApproval, of sessionID: String) {
+        requestTakingShortcuts = (sessionID, approval)
+        registerApprovalShortcuts()
+    }
+
+    /// Does nothing when another request took over meanwhile.
+    func stopApprovalShortcuts(for approval: PendingApproval) {
+        guard requestTakingShortcuts?.approval.id == approval.id else { return }
+        requestTakingShortcuts = nil
+        registerApprovalShortcuts()
+    }
+
+    private func registerApprovalShortcuts() {
+        for action in ApprovalAction.allCases {
+            let isUsable = requestTakingShortcuts.map { action.applies(to: $0.approval) } ?? false
+            hotKeys.set(action.shortcutName, combo: isUsable ? shortcut(for: action) : nil) { [weak self] in
+                self?.answerWithShortcut(action)
+            }
+        }
+    }
+
+    /// Only ever answers the request on screen, not one that came up in its place.
+    private func answerWithShortcut(_ action: ApprovalAction) {
+        guard !isStandByShown, let request = requestTakingShortcuts,
+              agents.openingApproval?.approval?.id == request.approval.id else { return }
+        switch action {
+        case .allow: agents.decide(request.sessionID, allow: true)
+        case .deny: agents.decide(request.sessionID, allow: false)
+        case .later: agents.answerLater(request.sessionID)
+        case .answerInApp: agents.answerInApp(request.sessionID)
+        }
     }
 
     // MARK: Sleep
@@ -180,6 +234,23 @@ final class AppModel {
         traffic.stop()
         for module in modules {
             await module.prepareForQuit()
+        }
+    }
+}
+
+/// The buttons under a request that can have a shortcut.
+enum ApprovalAction: String, CaseIterable {
+    case allow, deny, later
+    case answerInApp = "answer-in-app"
+
+    var title: String { self == .answerInApp ? "Answer in Its App" : rawValue.capitalized }
+    var shortcutName: String { "approval-\(rawValue)" }
+
+    /// Claude's questions need an answer picked, so they can only be put off or left to the app.
+    func applies(to approval: PendingApproval) -> Bool {
+        switch self {
+        case .allow, .deny: approval.questions.isEmpty
+        case .later, .answerInApp: true
         }
     }
 }

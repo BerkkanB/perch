@@ -119,6 +119,9 @@ Perch can follow your Claude Code sessions in the notch, like the Dynamic Island
   app the session runs in, with its icon) brings that app forward and leaves the choice to Claude
   Code's own prompt, as does ignoring it. When Perch can't tell the app, it reads "I'll answer".
   **Later** closes the notch; the request waits in the list.
+  Settings → Shortcuts can give Allow, Deny, Later and "Answer in …" a shortcut each (none by
+  default). They work only while the notch is open for a request; Claude's questions take only the
+  last two.
 - **Names**: sessions go by their names in Claude Code, or by their project until they have one.
 - **Sounds**: one when an agent needs you, another when it finishes (silent while its app is in
   front). Pick them, or none, in Settings → Agents.

@@ -139,6 +139,7 @@ private struct NotchRequestContent: View {
             .padding(.horizontal, Layout.panelInset)
             .frame(maxHeight: .infinity, alignment: .top)
             .environment(\.agentListWidth, model.listWidth)
+            .environment(\.takesApprovalShortcuts, true)
     }
 }
 
