@@ -34,7 +34,7 @@ enum SettingsTab: CaseIterable {
         case .agents: 272
         case .data: 560
         case .standby: 350
-        case .shortcuts: 236
+        case .shortcuts: 534
         case .stayAwake: 268
         case .permissions: 250
         }
@@ -306,6 +306,21 @@ struct ShortcutSettings: View {
                 Text("Keyboard Shortcuts")
             } footer: {
                 Text("Shortcuts work in every app. While recording, press Esc to cancel or Delete to clear.")
+            }
+
+            Section {
+                ForEach(ApprovalAction.allCases, id: \.self) { action in
+                    LabeledContent(action.title) {
+                        ShortcutRecorder(name: action.shortcutName, fallback: nil)
+                    }
+                }
+                if app.hasSameApprovalShortcuts {
+                    Text("Each button needs a different shortcut.").font(.callout).foregroundStyle(Palette.danger)
+                }
+            } header: {
+                Text("When an Agent Asks for Approval")
+            } footer: {
+                Text("These work only while the notch is open for a request, from half a second after it opens.")
             }
         }
     }

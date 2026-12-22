@@ -33,6 +33,9 @@ final class HotKeyCenter {
         if !isSuspended { registerRef(name) }
     }
 
+    /// Whether pressing it does something now.
+    func isRegistered(_ name: String) -> Bool { refs[name] != nil }
+
     /// Releases every shortcut while a new one is being recorded, so pressing the current
     /// combination reaches the recorder instead of firing.
     func suspend() {

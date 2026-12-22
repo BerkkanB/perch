@@ -298,6 +298,11 @@ struct AgeText: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The notch opened for a request, so the shortcuts for its buttons work.
+    @Entry var takesApprovalShortcuts = false
+}
+
 /// What the agent wants to run, with Allow and Deny, or Claude's questions with Submit.
 /// "Answer in Ghostty" (or whichever app the agent runs in) leaves it to the agent's own prompt,
 /// to type your own answer, say, and brings that app forward.
@@ -305,6 +310,7 @@ private struct ApprovalBox: View {
     @Environment(AppModel.self) private var app
     @Environment(\.agentsInteractive) private var isInteractive
     @Environment(\.agentListWidth) private var listWidth
+    @Environment(\.takesApprovalShortcuts) private var takesShortcuts
     let session: AgentSession
     let approval: PendingApproval
 
@@ -364,6 +370,20 @@ private struct ApprovalBox: View {
         // Clicks between the options shouldn't fall through to the card and switch apps.
         .contentShape(Rectangle())
         .onTapGesture {}
+        .task(id: usesShortcuts) {
+            guard usesShortcuts else { return app.stopApprovalShortcuts(for: approval) }
+            // A key already on its way down when the request came up must not answer it unread.
+            try? await Task.sleep(for: Self.shortcutDelay)
+            if !Task.isCancelled { app.startApprovalShortcuts(for: approval, of: session.id) }
+        }
+        .onDisappear { app.stopApprovalShortcuts(for: approval) }
+    }
+
+    private static let shortcutDelay: Duration = .milliseconds(500)
+
+    /// Not once something is typed, which a shortcut would drop.
+    private var usesShortcuts: Bool {
+        takesShortcuts && isInteractive && trimmedReply.isEmpty && typed.values.allSatisfy(\.isEmpty)
     }
 
     private var trimmedReply: String { reply.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -1057,6 +1057,46 @@ final class AgentQuestionTests: XCTestCase {
         XCTAssertEqual(center.sessions.first?.activity, "Answered")
     }
 
+    @MainActor
+    func testApprovalShortcutsAreOnlyRegisteredForTheRequestOnScreen() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "perch.tests.\(UUID().uuidString)"))
+        let app = AppModel(defaults: defaults)
+        func isRegistered() -> [Bool] {
+            ApprovalAction.allCases.map { app.hotKeys.isRegistered($0.shortcutName) }
+        }
+        app.agents.simulate(["hook_event_name": "PermissionRequest", "session_id": "a", "cwd": "/code/app", "tool_name": "Bash", "tool_input": ["command": "ls"]])
+        let session = try XCTUnwrap(app.agents.openingApproval)
+        let approval = try XCTUnwrap(session.approval)
+
+        app.startApprovalShortcuts(for: approval, of: session.id)
+        XCTAssertEqual(isRegistered(), [false, false, false, false], "none until you set them")
+
+        let allow = KeyCombo(keyCode: kVK_F18, modifiers: [.control, .option, .command])
+        let deny = KeyCombo(keyCode: kVK_F19, modifiers: [.control, .option, .command])
+        app.prefs.setShortcut(allow, for: ApprovalAction.allow.shortcutName)
+        app.prefs.setShortcut(allow, for: ApprovalAction.deny.shortcutName)
+        app.registerShortcuts()
+        XCTAssertTrue(app.hasSameApprovalShortcuts)
+        XCTAssertEqual(isRegistered(), [false, false, false, false], "the same keys can't mean both")
+
+        app.prefs.setShortcut(deny, for: ApprovalAction.deny.shortcutName)
+        app.prefs.setShortcut(KeyCombo(keyCode: kVK_F17, modifiers: [.control, .option, .command]), for: ApprovalAction.later.shortcutName)
+        app.prefs.setShortcut(KeyCombo(keyCode: kVK_F16, modifiers: [.control, .option, .command]), for: ApprovalAction.answerInApp.shortcutName)
+        app.registerShortcuts()
+        XCTAssertEqual(isRegistered(), [true, true, true, true])
+
+        let another = PendingApproval(tool: "Bash", input: ["command": "pwd"])
+        app.stopApprovalShortcuts(for: another)
+        XCTAssertEqual(isRegistered(), [true, true, true, true], "another request going away changes nothing")
+        app.stopApprovalShortcuts(for: approval)
+        XCTAssertEqual(isRegistered(), [false, false, false, false])
+
+        let questions = PendingApproval(tool: "AskUserQuestion", input: ["questions": [["question": "Which?", "options": [["label": "A"]]]]])
+        app.startApprovalShortcuts(for: questions, of: session.id)
+        XCTAssertEqual(isRegistered(), [false, false, true, true], "questions can only be put off or left to the app")
+        app.stopApprovalShortcuts(for: questions)
+    }
+
     func testTheCardGrowsWithItsQuestionsAndStopsAtALimit() {
         func height(_ input: [String: Any], tool: String = "AskUserQuestion") -> CGFloat {
             var session = AgentSession(id: "s", agent: .claude, cwd: "/a", state: .waiting, startedAt: .now, updatedAt: .now)
