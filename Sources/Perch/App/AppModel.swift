@@ -26,6 +26,20 @@ final class AppModel {
     /// its password prompt, where anyone could answer an agent.
     var isStandByShown = false
 
+    /// The notch shows its light with sample agents for a moment, as a style was just picked.
+    private(set) var isPreviewingNotchLight = false
+    @ObservationIgnored private var notchLightPreview: Task<Void, Never>?
+
+    func previewNotchLight() {
+        notchLightPreview?.cancel()
+        isPreviewingNotchLight = true
+        notchLightPreview = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.isPreviewingNotchLight = false
+        }
+    }
+
     // Hooks the AppDelegate fills in, so views can reach windows they don't own.
     @ObservationIgnored var openSettings: () -> Void = {}
     @ObservationIgnored var openSettingsTab: (SettingsTab) -> Void = { _ in }

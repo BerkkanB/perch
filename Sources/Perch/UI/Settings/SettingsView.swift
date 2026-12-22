@@ -30,7 +30,7 @@ enum SettingsTab: CaseIterable {
 
     var height: CGFloat {
         switch self {
-        case .general: 453
+        case .general: 580
         case .agents: 272
         case .data: 560
         case .standby: 350
@@ -97,6 +97,7 @@ struct GeneralSettings: View {
                     .disabled(!prefs.notchShowsAgentActivity)
                     Toggle("Show an icon beside the camera while a switch is on", isOn: $prefs.notchShowsBadge)
                     Toggle("Show a brief message when something changes", isOn: $prefs.notchShowsHUD)
+                    NotchLightPicker()
                 }
                 .disabled(!prefs.notchEnabled)
             }

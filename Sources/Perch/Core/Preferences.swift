@@ -15,6 +15,9 @@ final class Preferences {
     /// Agents' whole questions, plans and session names beside the camera, scrolling in a wider notch.
     var notchShowsFullAgentText: Bool { didSet { save(notchShowsFullAgentText, .notchShowsFullAgentText) } }
 
+    /// The light under the notch while agents work, with a part for each.
+    var notchLight: NotchLightStyle { didSet { save(notchLight.rawValue, .notchLight) } }
+
     // Menu bar
     var menuBarShowsCountdown: Bool { didSet { save(menuBarShowsCountdown, .menuBarShowsCountdown) } }
 
@@ -113,6 +116,7 @@ final class Preferences {
         notchShowsHUD = defaults.bool(forKey: Key.notchShowsHUD.rawValue)
         notchShowsAgentActivity = defaults.bool(forKey: Key.notchShowsAgentActivity.rawValue)
         notchShowsFullAgentText = defaults.bool(forKey: Key.notchShowsFullAgentText.rawValue)
+        notchLight = defaults.string(forKey: Key.notchLight.rawValue).flatMap(NotchLightStyle.init) ?? .off
         menuBarShowsCountdown = defaults.bool(forKey: Key.menuBarShowsCountdown.rawValue)
         batteryGuardEnabled = defaults.bool(forKey: Key.batteryGuardEnabled.rawValue)
         batteryGuardThreshold = defaults.integer(forKey: Key.batteryGuardThreshold.rawValue)
@@ -159,7 +163,7 @@ final class Preferences {
 
     private enum Key: String {
         case notchEnabled, notchExpandsOnHover, notchShowsBadge, notchShowsHUD, notchShowsAgentActivity
-        case notchShowsFullAgentText, agentLook
+        case notchShowsFullAgentText, notchLight, agentLook
         case menuBarShowsCountdown
         case batteryGuardEnabled, batteryGuardThreshold, heatGuardEnabled, restoreSleepOnQuit
         case agentApprovalsInNotch, agentApprovalsSkipWhenInFront, agentShowsFinished

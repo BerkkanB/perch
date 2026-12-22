@@ -151,6 +151,22 @@ final class NotchModel {
         return active[glanceRotation % active.count]
     }
 
+    /// The light under the closed notch: a part for each busy agent, in an order that stays
+    /// the same whichever of them did something last. Empty when it's off.
+    var light: [NotchLightPart] {
+        guard app.prefs.notchLight != .off, geometry.hasNotch else { return [] }
+        if app.isPreviewingNotchLight { return NotchLightPart.sample }
+        let active = app.agents.activeSessions
+        // Too many to tell apart: the ones that need you keep their parts.
+        let waiting = active.filter { $0.shownState == .waiting }
+        let others = active.filter { $0.shownState != .waiting }
+        return (waiting + others).prefix(Self.maxLightParts)
+            .sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+            .map { NotchLightPart(id: $0.id, state: $0.shownState) }
+    }
+
+    static let maxLightParts = 6
+
     /// The collapsed notch asks you to finish setting Perch up, while no agent has anything to show.
     var showsSetupBadge: Bool {
         app.needsSetup && glanceSession == nil
