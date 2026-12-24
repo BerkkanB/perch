@@ -33,6 +33,12 @@ final class Preferences {
     /// Agents' whole questions, plans and session names beside the camera, in a wider notch.
     var notchShowsFullAgentText: Bool { didSet { save(notchShowsFullAgentText, .notchShowsFullAgentText) } }
 
+    /// The display the notch is on.
+    var notchScreen: NotchScreen { didSet { save(notchScreen.rawValue, .notchScreen) } }
+
+    /// On a display without a notch, it stays away from full-screen apps.
+    var notchHidesInFullScreen: Bool { didSet { save(notchHidesInFullScreen, .notchHidesInFullScreen) } }
+
     /// The light under the notch while agents work, with a part for each.
     var notchLight: NotchLightStyle { didSet { save(notchLight.rawValue, .notchLight) } }
     /// A glow around each session in the open notch, in its state color.
@@ -119,6 +125,7 @@ final class Preferences {
         defaults.register(defaults: [
             Key.notchEnabled.rawValue: true,
             Key.notchExpandsOnHover.rawValue: true,
+            Key.notchHidesInFullScreen.rawValue: true,
             Key.notchShowsBadge.rawValue: true,
             Key.notchShowsHUD.rawValue: true,
             Key.notchShowsAgentActivity.rawValue: true,
@@ -165,6 +172,8 @@ final class Preferences {
         agentLook = defaults.string(forKey: Key.agentLook.rawValue).flatMap(AgentLook.init) ?? .owls
         ownCharacter = defaults.string(forKey: Key.ownCharacter.rawValue)
         sessionOrder = defaults.string(forKey: Key.sessionOrder.rawValue).flatMap(SessionOrder.init) ?? .needsYou
+        notchScreen = defaults.string(forKey: Key.notchScreen.rawValue).flatMap(NotchScreen.init) ?? .pointer
+        notchHidesInFullScreen = defaults.bool(forKey: Key.notchHidesInFullScreen.rawValue)
         menuBarShowsCountdown = defaults.bool(forKey: Key.menuBarShowsCountdown.rawValue)
         batteryGuardEnabled = defaults.bool(forKey: Key.batteryGuardEnabled.rawValue)
         batteryGuardThreshold = defaults.integer(forKey: Key.batteryGuardThreshold.rawValue)
@@ -216,7 +225,7 @@ final class Preferences {
     private enum Key: String {
         case notchEnabled, notchExpandsOnHover, notchShowsBadge, notchShowsHUD, notchShowsAgentActivity
         case notchShowsFullAgentText, notchLight, sessionGlow,notchShowsReadings, agentLook, ownCharacter
-        case agentDisplay, agentParts, agentEventSeconds, notchWing, sessionOrder
+        case agentDisplay, agentParts, agentEventSeconds, notchWing, sessionOrder, notchScreen, notchHidesInFullScreen
         case menuBarShowsCountdown
         case batteryGuardEnabled, batteryGuardThreshold, heatGuardEnabled, restoreSleepOnQuit
         case agentApprovalsInNotch, agentApprovalsSkipWhenInFront, agentShowsFinished

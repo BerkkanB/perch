@@ -1,14 +1,17 @@
 import AppKit
 import Observation
 
-/// Where the notch is on a screen. Screens without one get a zero-width "virtual notch" at the
-/// top centre, as tall as the menu bar.
+/// Where the notch is on a screen. Screens without one get a virtual notch at the top centre, as
+/// tall as the menu bar, which Perch draws only while it has something to show.
 struct NotchGeometry: Equatable {
     var screenFrame: CGRect
     var notchWidth: CGFloat
     var notchHeight: CGFloat
     var midX: CGFloat
-    var hasNotch: Bool
+    /// Drawn by Perch, with no camera behind it.
+    var isVirtual: Bool
+
+    static let virtualWidth: CGFloat = 180
 
     init(screen: NSScreen) {
         let frame = screen.frame
@@ -19,21 +22,21 @@ struct NotchGeometry: Equatable {
             notchWidth = frame.width - left.width - right.width
             notchHeight = screen.safeAreaInsets.top
             midX = frame.minX + left.width + notchWidth / 2
-            hasNotch = true
+            isVirtual = false
         } else {
-            notchWidth = 0
+            notchWidth = Self.virtualWidth
             notchHeight = max(frame.maxY - screen.visibleFrame.maxY, NSStatusBar.system.thickness)
             midX = frame.midX
-            hasNotch = false
+            isVirtual = true
         }
     }
 
-    init(screenFrame: CGRect, notchWidth: CGFloat, notchHeight: CGFloat) {
+    init(screenFrame: CGRect, notchWidth: CGFloat, notchHeight: CGFloat, isVirtual: Bool = false) {
         self.screenFrame = screenFrame
         self.notchWidth = notchWidth
         self.notchHeight = notchHeight
         midX = screenFrame.midX
-        hasNotch = notchWidth > 0
+        self.isVirtual = isVirtual
     }
 }
 
@@ -90,6 +93,8 @@ final class NotchModel {
     }
 
     var geometry: NotchGeometry
+    /// The notch's display shows an app in full screen.
+    var isOverFullScreen = false
     var isExpanded = false
     /// The session whose request opened the notch by itself, which then shows only that. It stays
     /// set while the notch closes, so the content doesn't change on its way out.
@@ -131,9 +136,9 @@ final class NotchModel {
         // answer or put it off.
         if app.agents.openingApproval != nil { return .expanded }
         if isExpanded { return .expanded }
+        if isKeptOut { return .idle }
         let scene = scene
         if scene.message != nil { return .hud }
-        guard geometry.hasNotch else { return .idle }
         if scene.shown != nil { return .badge }
         // Only what you're choosing, not what else would be there.
         if app.showcaseTurn != nil { return .idle }
@@ -149,14 +154,20 @@ final class NotchModel {
         ))
     }
 
-    /// Whether the closed notch has a place for `news`.
+    /// A virtual notch would cover part of a full-screen app, such as a video. A real one is there
+    /// anyway. Only an agent's request still opens it.
+    var isKeptOut: Bool {
+        geometry.isVirtual && isOverFullScreen && app.prefs.notchHidesInFullScreen
+    }
+
+    /// Whether the closed notch shows `news`.
     func canShow(_ news: News) -> Bool {
-        news.message == nil ? geometry.hasNotch : app.prefs.notchShowsHUD
+        !isKeptOut && (news.message == nil || app.prefs.notchShowsHUD)
     }
 
     /// The light under the closed notch. Empty when it's off.
     var light: [NotchLightPart] {
-        guard app.prefs.notchLight != .off, geometry.hasNotch else { return [] }
+        guard app.prefs.notchLight != .off, !isKeptOut else { return [] }
         return app.isPreviewingNotchLight ? NotchLightPart.sample : scene.light
     }
 
@@ -365,6 +376,9 @@ final class NotchModel {
         let width = geometry.notchWidth
         let height = geometry.notchHeight
         switch phase {
+        case .idle where geometry.isVirtual:
+            // Out of sight above the screen's edge, unless the light needs a notch to shine under.
+            return CGSize(width: width, height: light.isEmpty ? 0 : height)
         case .idle:
             // A little smaller than the real notch so no black edge ever shows around it.
             return CGSize(width: max(0, width - 10), height: max(0, height - 2))
@@ -375,6 +389,12 @@ final class NotchModel {
         case .expanded:
             return CGSize(width: openWidth, height: expandedHeight)
         }
+    }
+
+    /// A virtual notch with nothing to show: only the screen's top edge notices the pointer, so the
+    /// menu bar under it stays clickable.
+    var isHidden: Bool {
+        geometry.isVirtual && targetPhase == .idle && light.isEmpty
     }
 
     func radii(for phase: Phase) -> (top: CGFloat, bottom: CGFloat) {

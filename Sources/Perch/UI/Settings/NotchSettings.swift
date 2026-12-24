@@ -21,6 +21,18 @@ struct NotchSettings: View {
             }
 
             Group {
+                Section {
+                    NotchScreenPicker()
+                    Toggle(isOn: $prefs.notchHidesInFullScreen) {
+                        Text("Hide it over full-screen apps")
+                        Text("On a display without a notch. An agent's request still opens it.")
+                    }
+                } header: {
+                    Text("Show It On")
+                } footer: {
+                    Footnote("On a display without a notch, Perch draws one while there's something to show. Point at the middle of the top edge to open it.")
+                }
+
                 Section("Show Agents") {
                     ChoiceRow(choices: AgentDisplay.allCases, selection: $prefs.agentDisplay, title: \.title) {
                         AgentDisplayThumbnail(display: $0)

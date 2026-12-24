@@ -1092,10 +1092,117 @@ final class AgentPlanTests: XCTestCase {
         XCTAssertNil(model.scene.shown)
 
         // On a Mac without a notch there's nothing to choose.
-        let tour = TourModel(hasNotch: false)
+        let tour = TourModel(hasNotch: false, hasSeveralDisplays: true)
         tour.step = .claude
         XCTAssertEqual(tour.next, .awake)
-        XCTAssertEqual(TourModel(hasNotch: true).steps, TourStep.allCases)
+        XCTAssertEqual(TourModel(hasNotch: true, hasSeveralDisplays: true).steps, TourStep.allCases)
+        XCTAssertEqual(TourModel(hasNotch: true, hasSeveralDisplays: false).steps, TourStep.allCases.filter { $0 != .display })
+    }
+
+    @MainActor
+    func testAVirtualNotchShowsOnlyWithSomethingToSay() {
+        let defaults = UserDefaults.forTest()
+        let app = AppModel(defaults: defaults)
+        app.prefs.setupPutOff = true
+        app.prefs.notchShowsBadge = false
+        app.prefs.notchLight = .off
+        let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 5120, height: 1440), notchWidth: 180, notchHeight: 30, isVirtual: true))
+        XCTAssertTrue(model.isHidden)
+        XCTAssertEqual(model.bodySize(for: .idle).height, 0)
+
+        app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": "/code/api", "prompt": "go"])
+        XCTAssertEqual(model.targetPhase, .badge)
+        XCTAssertFalse(model.isHidden)
+
+        app.prefs.agentDisplay = .never
+        XCTAssertTrue(model.isHidden)
+        app.prefs.notchLight = .glow
+        XCTAssertEqual(model.targetPhase, .idle)
+        XCTAssertFalse(model.isHidden, "the light needs a notch to shine under")
+        XCTAssertEqual(model.bodySize(for: .idle).height, 30)
+    }
+
+    @MainActor
+    func testAVirtualNotchStaysOutOfFullScreenApps() {
+        let app = AppModel(defaults: .forTest())
+        app.prefs.setupPutOff = true
+        let frame = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+        let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: frame, notchWidth: 180, notchHeight: 30, isVirtual: true))
+        app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": "/code/api", "prompt": "go"])
+        let news = News(message: HUDMessage(symbol: "sun.max", title: "Stay Awake", value: "On", tint: .orange), seconds: 1)
+        XCTAssertEqual(model.targetPhase, .badge)
+        XCTAssertFalse(model.light.isEmpty)
+        XCTAssertTrue(model.canShow(news))
+
+        model.isOverFullScreen = true
+        XCTAssertEqual(model.targetPhase, .idle)
+        XCTAssertTrue(model.isHidden)
+        XCTAssertFalse(model.canShow(news))
+        model.isExpanded = true
+        XCTAssertEqual(model.targetPhase, .expanded, "stays open if it was")
+        model.isExpanded = false
+
+        app.agents.simulate(["hook_event_name": "PermissionRequest", "session_id": "a", "tool_name": "Bash", "tool_input": ["command": "ls"]])
+        XCTAssertNotNil(app.agents.openingApproval)
+        XCTAssertEqual(model.targetPhase, .expanded, "a request still opens it")
+        app.agents.simulate(["hook_event_name": "Stop", "session_id": "a"])
+
+        app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
+        app.prefs.notchHidesInFullScreen = false
+        XCTAssertEqual(model.targetPhase, .badge)
+        app.prefs.notchHidesInFullScreen = true
+        model.geometry.isVirtual = false
+        XCTAssertEqual(model.targetPhase, .badge, "a real notch is there anyway")
+    }
+
+    func testFullScreenIsToldFromATallWindow() {
+        let display = CGRect(x: 5120, y: 174, width: 1512, height: 982)
+        typealias Window = FullScreenSpace.Window
+        let app = Window(layer: 0, bounds: display)
+        let menuBar = Window(layer: 24, bounds: CGRect(x: 5120, y: 174, width: 1512, height: 33))
+        let desktop = Window(layer: Int(CGWindowLevelForKey(.desktopIconWindow)), bounds: display)
+        let otherMenuBar = Window(layer: 24, bounds: CGRect(x: 0, y: 0, width: 5120, height: 30))
+        func isFullScreen(_ windows: Window...) -> Bool { FullScreenSpace.isShown(on: display, windows: windows) }
+
+        XCTAssertTrue(isFullScreen(app, otherMenuBar), "another display's menu bar doesn't matter")
+        XCTAssertFalse(isFullScreen(app, menuBar, desktop), "on its way out")
+        XCTAssertFalse(isFullScreen(app, desktop), "as tall as the display, with the menu bar set to hide")
+        XCTAssertFalse(isFullScreen(menuBar, desktop))
+        XCTAssertFalse(isFullScreen())
+        let left = Window(layer: 0, bounds: CGRect(x: 5120, y: 174, width: 750, height: 982))
+        XCTAssertTrue(isFullScreen(left), "two side by side")
+    }
+
+    @MainActor
+    func testTheNotchPicksItsDisplay() {
+        let monitor = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+        let macBook = CGRect(x: 1000, y: -982, width: 1512, height: 982)
+        func pick(_ choice: NotchScreen, at pointer: CGPoint, builtIn: Int? = 1, current: CGRect? = nil, isHeld: Bool = false) -> Int? {
+            choice.index(in: builtIn == nil ? [monitor] : [monitor, macBook], builtIn: builtIn, pointer: pointer, current: current, isHeld: isHeld)
+        }
+        let onMonitor = CGPoint(x: 2000, y: 700), onMacBook = CGPoint(x: 2000, y: -500)
+        XCTAssertEqual(pick(.pointer, at: onMonitor), 0)
+        XCTAssertEqual(pick(.pointer, at: onMacBook), 1)
+        XCTAssertEqual(pick(.pointer, at: CGPoint(x: 2560, y: 1440)), 0, "the very top edge")
+        XCTAssertEqual(pick(.pointer, at: CGPoint(x: 1756, y: 0)), 1, "the edge between two displays is the lower one's top")
+        XCTAssertEqual(pick(.pointer, at: onMonitor, current: macBook, isHeld: true), 1, "stays while open")
+        XCTAssertEqual(pick(.pointer, at: onMonitor, builtIn: nil, current: macBook, isHeld: true), 0, "its display is gone")
+        XCTAssertEqual(pick(.pointer, at: CGPoint(x: -50, y: -50), current: macBook), 1, "on none")
+        XCTAssertEqual(pick(.main, at: onMacBook), 0)
+        XCTAssertEqual(pick(.builtIn, at: onMonitor), 1)
+        XCTAssertEqual(pick(.builtIn, at: onMonitor, builtIn: nil), 0, "lid closed")
+        for main in [true, false] {
+            XCTAssertEqual(NotchScreen.main.isOnBuiltIn(followed: !main, mainIsBuiltIn: main), main)
+            XCTAssertTrue(NotchScreen.builtIn.isOnBuiltIn(followed: false, mainIsBuiltIn: main))
+            XCTAssertEqual(NotchScreen.pointer.isOnBuiltIn(followed: main, mainIsBuiltIn: !main), main)
+        }
+        XCTAssertNil(NotchScreen.pointer.index(in: [], builtIn: nil, pointer: .zero, current: nil, isHeld: false))
+
+        let defaults = UserDefaults.forTest()
+        let prefs = Preferences(defaults: defaults)
+        XCTAssertEqual(prefs.notchScreen, .pointer)
+        prefs.notchScreen = .main
+        XCTAssertEqual(Preferences(defaults: defaults).notchScreen, .main, "kept for the next launch")
     }
 
     @MainActor
