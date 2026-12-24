@@ -78,6 +78,7 @@ struct SettingsOption {
             }
             prefs.notchWing = width.rounded()
         },
+        choice("notch.display", "Which display the notch is on: the one the pointer is on, the main one, or the built-in one", \.notchScreen),
         toggle("notch.open-on-hover", "Open when the pointer rests on the notch", \.notchExpandsOnHover),
         toggle("notch.readings", "Show storage, memory and network in the open notch, not only when nearly full", \.notchShowsReadings),
         toggle("notch.switch-icon", "Show an icon while a switch such as Stay Awake is on", \.notchShowsBadge),

@@ -4,13 +4,14 @@ import SwiftUI
 /// permission has one, saying what it's for before macOS asks, and every one can be skipped:
 /// Settings › Permissions has them all again.
 enum TourStep: Int, CaseIterable {
-    case welcome, claude, notch, awake, standby, updates, done
+    case welcome, claude, notch, display, awake, standby, updates, done
 
     var title: String {
         switch self {
         case .welcome: "Welcome to Perch"
         case .claude: "Connect Claude Code"
         case .notch: "Make the notch yours"
+        case .display: "Pick its display"
         case .awake: "Stay awake without a password"
         case .standby: "Protect StandBy"
         case .updates: "Hear about new versions"
@@ -25,7 +26,9 @@ enum TourStep: Int, CaseIterable {
         case .claude:
             "Perch adds hooks to Claude Code's settings, so it knows when a session works, finishes or needs you. Your current settings are backed up first."
         case .notch:
-            "Look up at the camera: it shows what you pick, with sample agents. Blue ones work, orange ones need you."
+            "Look up at the top of the screen: the notch shows what you pick, with sample agents. Blue ones work, orange ones need you."
+        case .display:
+            "You have more than one. The notch can come along to the one you're using, or stay on one. On a display without a notch, Perch draws it."
         case .awake:
             "Keeping the Mac awake with the lid closed needs an administrator. Allow it once, and Perch may change that one setting without asking for your password again."
         case .standby:
@@ -42,6 +45,7 @@ enum TourStep: Int, CaseIterable {
         case .welcome: .manager(.working)
         case .claude: .worker
         case .notch: .manager(.waiting)
+        case .display: .manager(.working)
         case .awake: .manager(.background)
         case .standby: .manager(.idle)
         case .updates: .manager(.waiting)
@@ -56,9 +60,15 @@ final class TourModel {
     var step = TourStep.welcome
     let steps: [TourStep]
 
-    /// Without a notch to show it in, there's nothing to choose.
-    init(hasNotch: Bool) {
-        steps = TourStep.allCases.filter { $0 != .notch || hasNotch }
+    /// Without a notch to show it in, or another display to have it on, there's nothing to choose.
+    init(hasNotch: Bool, hasSeveralDisplays: Bool) {
+        steps = TourStep.allCases.filter { step in
+            switch step {
+            case .notch: hasNotch
+            case .display: hasNotch && hasSeveralDisplays
+            default: true
+            }
+        }
     }
 
     var next: TourStep? { steps.first { $0.rawValue > step.rawValue } }
@@ -110,7 +120,7 @@ struct TourView: View {
         .environment(\.colorScheme, .dark)
         .animation(reduceMotion ? Motion.reduced : Motion.contentIn, value: tour.step)
         .onChange(of: tour.step, initial: true) { _, step in
-            if step == .notch { app.startShowcase() } else { app.stopShowcase() }
+            if [.notch, .display].contains(step) { app.startShowcase() } else { app.stopShowcase() }
         }
         .task {
             app.agents.claude.refresh()
@@ -153,6 +163,8 @@ struct TourView: View {
             problem(claude.lastError)
         case .notch:
             NotchChoices()
+        case .display:
+            NotchScreenPicker()
         case .awake:
             TourRow(
                 symbol: "key.fill", title: "Password-free switching", detail: "macOS asks for your password once",
@@ -208,7 +220,7 @@ struct TourView: View {
     /// Whether everything the page asks for is allowed, so its button says "Continue", not "Skip".
     private var isStepDone: Bool {
         switch tour.step {
-        case .welcome, .notch, .done: true
+        case .welcome, .notch, .display, .done: true
         case .claude: app.agents.claude.isConnected
         case .awake: app.access.isCurrent
         case .standby: app.inputBlockingAllowed

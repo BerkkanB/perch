@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 
 /// Debug-only launch flags for checking the real UI:
 ///   --demo-notch idle|badge|hud|expanded   pins the notch in that state
+///   --demo-screen pointer|main|builtIn     pins the display the notch is on
 ///   --demo-menu                            opens the menu bar panel
 ///   --snapshot <dir>                       captures every window and state to PNGs, then quits
 ///   --setup-only                           with --snapshot, only the tour and the update messages
@@ -27,6 +28,9 @@ enum DemoMode {
             if phase == .hud { showSampleHUD(model) }
             notch.model.forcedPhase = phase
         }
+        // Screenshots show the real notch, wherever the pointer is.
+        notch.forcedScreen = value(after: "--demo-screen").flatMap(NotchScreen.init)
+            ?? (arguments.contains("--snapshot") || arguments.contains("--test-fullscreen") ? .builtIn : nil)
         if arguments.contains("--demo-menu") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { statusItem.showPanel() }
         }
@@ -327,6 +331,10 @@ private struct Snapshotter {
             tour.show(step: step, onScreen: false)
             await wait(900)
             capture(tour.window, as: "tour-\(step.rawValue)-\(step)", background: nil)
+            if step == .display {
+                await wait(2600)
+                capture(tour.window, as: "tour-display-moved", background: nil)
+            }
             if step == .notch { capture(notch.canvasWindow, as: "tour-notch-above", background: .desktop) }
         }
         tour.window?.close()

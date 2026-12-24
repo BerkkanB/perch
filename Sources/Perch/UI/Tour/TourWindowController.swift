@@ -22,7 +22,7 @@ final class TourWindowController: NSObject, NSWindowDelegate {
     /// `onScreen: false` puts it far off screen, for snapshots.
     func show(step: TourStep = .welcome, onScreen: Bool = true) {
         window?.close()
-        let tour = TourModel(hasNotch: app.prefs.notchEnabled && NSScreen.screens.contains { NotchGeometry(screen: $0).hasNotch })
+        let tour = TourModel(hasNotch: app.prefs.notchEnabled, hasSeveralDisplays: NSScreen.screens.count > 1)
         tour.step = step
         let view = TourView(tour: tour) { [weak self] in self?.finish() }.environment(app)
 

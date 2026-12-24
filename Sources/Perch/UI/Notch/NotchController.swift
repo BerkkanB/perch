@@ -25,8 +25,11 @@ final class NotchController {
 
     init(app: AppModel) {
         self.app = app
-        let geometry = Self.targetScreen().map(NotchGeometry.init(screen:))
-            ?? NotchGeometry(screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982), notchWidth: 0, notchHeight: 24)
+        // `rebuild` puts it on the right screen.
+        let geometry = NSScreen.screens.first.map(NotchGeometry.init(screen:)) ?? NotchGeometry(
+            screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            notchWidth: NotchGeometry.virtualWidth, notchHeight: 24, isVirtual: true
+        )
         model = NotchModel(app: app, geometry: geometry)
         shownPhase = model.targetPhase
     }
@@ -57,7 +60,8 @@ final class NotchController {
             _ = app.prefs.notchEnabled
             // The panel is as big as the widest notch.
             _ = app.prefs.notchWing
-            // Outside the tracking closure, so only the setting is observed here.
+            _ = app.prefs.notchScreen
+            // Outside the tracking closure, so only the settings are observed here.
             DispatchQueue.main.async { self.rebuild() }
         }
         observeChanges { [weak self] in
@@ -79,6 +83,7 @@ final class NotchController {
             let hudWidth = model.bodySize(for: .hud).width
             let openHeight = model.bodySize(for: .expanded).height
             let light = model.light
+            let idleHeight = model.bodySize(for: .idle).height
             let lightStyle = app.prefs.notchLight
             let busyAgents = app.agents.activeSessions.count
             let doneMessage = model.scene.message.flatMap { $0.isDone ? $0.id : nil }
@@ -94,6 +99,12 @@ final class NotchController {
                     self.glowedMessage = doneMessage
                     self.glowWhenOut()
                 }
+                if target == .idle, target == self.shownPhase, idleHeight != self.shownIdleHeight {
+                    // The light came or went under a virtual notch, which shows only with it.
+                    self.canvasView?.setShape(height: idleHeight, spring: idleHeight > 0 ? Motion.wingsOut : Motion.wingsIn)
+                    self.updateMouseHandling(for: .idle)
+                }
+                self.shownIdleHeight = idleHeight
                 self.shownHUDWidth = hudWidth
                 self.canvasView?.setLight(light, style: lightStyle, visible: target != .expanded)
                 if openHeight != self.shownOpenHeight {
@@ -132,6 +143,7 @@ final class NotchController {
 
     private var shownBadgeWidth: CGFloat = 0
     private var shownHUDWidth: CGFloat = 0
+    private var shownIdleHeight: CGFloat = 0
     /// The done message the glow last played for, so it plays once per message.
     private var glowedMessage: UUID?
     private var shownOpenHeight: CGFloat = 0
@@ -177,7 +189,7 @@ final class NotchController {
     var canvasWindow: NSWindow? { canvas }
 
     func expand() {
-        guard canvas != nil, model.geometry.hasNotch, !model.isExpanded else { return }
+        guard canvas != nil, !model.isExpanded else { return }
         debugLog(.notch, "open")
         app.refreshAll()
         model.isExpanded = true
@@ -308,13 +320,54 @@ final class NotchController {
 
     // MARK: Panels
 
-    /// The built-in display if it has a notch (it disappears in clamshell mode), else the main screen.
-    private static func targetScreen() -> NSScreen? {
-        NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main
+    /// Pins the display, for screenshots and demos.
+    var forcedScreen: NotchScreen?
+
+    private var screenChoice: NotchScreen { forcedScreen ?? app.prefs.notchScreen }
+
+    private func targetScreen() -> NSScreen? {
+        let screens = NSScreen.screens
+        return screenChoice.index(
+            in: screens.map(\.frame),
+            notched: screens.firstIndex { $0.safeAreaInsets.top > 0 },
+            pointer: NSEvent.mouseLocation,
+            current: canvas == nil ? nil : model.geometry.screenFrame,
+            // Open, or asking something, it stays where you're reading it.
+            isHeld: shownPhase == .expanded || model.targetPhase == .expanded
+        ).map { screens[$0] }
+    }
+
+    private var screenFollower: Timer?
+
+    /// With several displays, checks a few times a second which one the pointer is on, and moves
+    /// the notch there once it has stayed for a moment.
+    private func followPointer(_ on: Bool) {
+        guard on != (screenFollower != nil) else { return }
+        screenFollower?.invalidate()
+        screenFollower = nil
+        guard on else { return }
+        var candidate: CGRect?
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let frame = self.targetScreen()?.frame, frame != self.model.geometry.screenFrame else {
+                    candidate = nil
+                    return
+                }
+                if candidate == frame {
+                    candidate = nil
+                    self.rebuild()
+                } else {
+                    candidate = frame
+                }
+            }
+        }
+        timer.tolerance = 0.1
+        screenFollower = timer
     }
 
     private func rebuild() {
-        guard app.prefs.notchEnabled, let screen = Self.targetScreen() else {
+        followPointer(app.prefs.notchEnabled && screenChoice == .pointer && NSScreen.screens.count > 1)
+        guard app.prefs.notchEnabled, let screen = targetScreen() else {
             canvas?.orderOut(nil)
             hotZone?.orderOut(nil)
             canvas = nil
@@ -325,6 +378,7 @@ final class NotchController {
         }
 
         transition?.cancel()
+        hoverTask?.cancel()
         debugLog(.notch, "rebuilt", [
             "has notch": .flag(screen.safeAreaInsets.top > 0), "screens": .number(NSScreen.screens.count),
             "width": .points(screen.frame.width),
@@ -375,17 +429,20 @@ final class NotchController {
             stopWatchingForExit()
         }
 
-        guard let hotZone else { return }
-        if model.geometry.hasNotch {
-            // The camera plus any wings beside it; never below the menu bar.
-            let closed = phase == .expanded ? NotchModel.Phase.idle : phase
-            let width = max(model.bodySize(for: closed).width, model.geometry.notchWidth)
-            hotZone.setFrame(frame(for: CGSize(width: width, height: model.geometry.notchHeight)), display: false)
-            hotZone.orderFrontRegardless()
-        } else {
-            hotZone.orderOut(nil)
-        }
+        placeHotZone(for: phase)
+        hotZone?.orderFrontRegardless()
     }
+
+    /// The camera plus any wings beside it; never below the menu bar. Only the screen's top edge
+    /// while a virtual notch is hidden and the pointer isn't on it.
+    private func placeHotZone(for phase: NotchModel.Phase, isPointed: Bool = false) {
+        let closed = phase == .expanded ? NotchModel.Phase.idle : phase
+        let width = max(model.bodySize(for: closed).width, model.geometry.notchWidth)
+        let height = model.isHidden && !isPointed ? Self.hiddenHotZoneHeight : model.geometry.notchHeight
+        hotZone?.setFrame(frame(for: CGSize(width: width, height: height)), display: false)
+    }
+
+    private static let hiddenHotZoneHeight: CGFloat = 3
 
     private func frame(for size: CGSize) -> CGRect {
         let geometry = model.geometry
@@ -443,7 +500,7 @@ final class NotchController {
             "inside": .flag(inside), "open": .flag(model.isExpanded), "ignored": .flag(Date.now < hoverIgnoredUntil),
             "active space": .flag(hotZone?.isOnActiveSpace ?? false), "full-screen app": .flag(Self.frontAppIsFullScreen),
         ])
-        guard !model.isExpanded, model.geometry.hasNotch, Date.now >= hoverIgnoredUntil else { return }
+        guard !model.isExpanded, Date.now >= hoverIgnoredUntil else { return }
         swell(inside)
         guard inside, app.prefs.notchExpandsOnHover else { return }
         // Opening waits for the hover-intent delay, so sweeping past the notch doesn't open it.
@@ -461,6 +518,7 @@ final class NotchController {
     /// Grows the closed notch slightly while the pointer is on it, so it responds at once even
     /// though opening waits for the hover-intent delay.
     private func swell(_ on: Bool) {
+        if model.isHidden { placeHotZone(for: shownPhase, isPointed: on) }
         guard let shape = canvasView, shownPhase != .expanded, !Motion.reduceMotion else { return }
         let size = model.bodySize(for: shownPhase)
         let radii = model.radii(for: shownPhase)
