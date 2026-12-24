@@ -86,10 +86,11 @@ struct TourView: View {
     var body: some View {
         VStack(spacing: 0) {
             // The choices need the room.
-            OwlView(tour.step.character, scale: tour.step == .notch ? 2 : 4)
+            let isCompact = [.notch, .display].contains(tour.step)
+            OwlView(tour.step.character, scale: isCompact ? 2 : 4)
                 .id(tour.step)
-                .frame(height: tour.step == .notch ? 44 : 110)
-                .padding(.top, tour.step == .notch ? 32 : 44)
+                .frame(height: isCompact ? 44 : 110)
+                .padding(.top, isCompact ? 32 : 44)
 
             Text(tour.step.title)
                 .font(.system(size: 24, weight: .semibold))
@@ -164,7 +165,7 @@ struct TourView: View {
         case .notch:
             NotchChoices()
         case .display:
-            NotchScreenPicker()
+            DisplayChoices()
         case .awake:
             TourRow(
                 symbol: "key.fill", title: "Password-free switching", detail: "macOS asks for your password once",
@@ -327,6 +328,35 @@ private struct NotchChoices: View {
         .padding(.horizontal, 16)
         .frame(height: 44)
         .background(Ink.hover, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// Which display the notch is on, and whether it stays out of full-screen apps there.
+private struct DisplayChoices: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        @Bindable var prefs = app.prefs
+
+        VStack(spacing: 8) {
+            NotchScreenPicker()
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Hide it over full-screen apps").font(.system(size: 13.5, weight: .medium)).foregroundStyle(Ink.primary)
+                    Text("On a display without a notch. An agent's request still opens it.")
+                        .font(.system(size: 12)).foregroundStyle(Ink.secondary)
+                }
+                Spacer(minLength: 8)
+                Toggle("Hide it over full-screen apps", isOn: $prefs.notchHidesInFullScreen)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(Palette.stayAwake)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 54)
+            .background(Ink.hover, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
     }
 }
 
