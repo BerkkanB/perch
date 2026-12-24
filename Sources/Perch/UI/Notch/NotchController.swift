@@ -224,7 +224,8 @@ final class NotchController {
 
     private func animate(to target: NotchModel.Phase) async {
         guard let shape = canvasView else { return }
-        let size = model.bodySize(for: target)
+        // Read when it's used: a virtual notch's idle size changes with the light, also during a pause.
+        var size: CGSize { model.bodySize(for: target) }
         let radii = model.radii(for: target)
         let lineHeight = model.geometry.notchHeight
         let lineRadii = model.radii(for: .badge)
@@ -329,7 +330,7 @@ final class NotchController {
         let screens = NSScreen.screens
         return screenChoice.index(
             in: screens.map(\.frame),
-            notched: screens.firstIndex { $0.safeAreaInsets.top > 0 },
+            builtIn: screens.firstIndex(where: \.isBuiltIn),
             pointer: NSEvent.mouseLocation,
             current: canvas == nil ? nil : model.geometry.screenFrame,
             // Open, or asking something, it stays where you're reading it.

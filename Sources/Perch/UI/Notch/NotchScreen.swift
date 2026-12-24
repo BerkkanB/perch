@@ -6,7 +6,7 @@ enum NotchScreen: String, CaseIterable {
     case pointer
     /// The one with the menu bar in System Settings → Displays.
     case main
-    /// The one with a camera notch, or the main one while the lid is closed.
+    /// The Mac's own, or the main one while the lid is closed.
     case builtIn
 
     var title: String {
@@ -27,19 +27,27 @@ enum NotchScreen: String, CaseIterable {
         }
     }
 
-    /// The display to use, as an index into `frames`, which starts with the main one. `notched` is
-    /// the one with a camera notch. Following the pointer, the notch stays on `current` while
-    /// `isHeld`, or while the pointer is on none.
-    func index(in frames: [CGRect], notched: Int?, pointer: CGPoint, current: CGRect?, isHeld: Bool) -> Int? {
+    /// The display to use, as an index into `frames`, which starts with the main one. `builtIn` is
+    /// the Mac's own. Following the pointer, the notch stays on `current` while `isHeld`, or while
+    /// the pointer is on none.
+    func index(in frames: [CGRect], builtIn: Int?, pointer: CGPoint, current: CGRect?, isHeld: Bool) -> Int? {
         guard !frames.isEmpty else { return nil }
         switch self {
         case .main: return 0
-        case .builtIn: return notched ?? 0
+        case .builtIn: return builtIn ?? 0
         case .pointer:
             let shown = current.flatMap { frames.firstIndex(of: $0) }
             if isHeld, let shown { return shown }
             // Counts a display's top edge as its own, where the pointer rests on the notch.
             return frames.firstIndex { NSMouseInRect(pointer, $0, false) } ?? shown ?? 0
         }
+    }
+}
+
+extension NSScreen {
+    /// The Mac's own display, with or without a camera notch.
+    var isBuiltIn: Bool {
+        guard let id = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return false }
+        return CGDisplayIsBuiltin(id) != 0
     }
 }

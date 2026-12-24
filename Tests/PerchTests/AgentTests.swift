@@ -1126,8 +1126,8 @@ final class AgentPlanTests: XCTestCase {
     func testTheNotchPicksItsDisplay() {
         let monitor = CGRect(x: 0, y: 0, width: 5120, height: 1440)
         let macBook = CGRect(x: 1000, y: -982, width: 1512, height: 982)
-        func pick(_ choice: NotchScreen, at pointer: CGPoint, notched: Int? = 1, current: CGRect? = nil, isHeld: Bool = false) -> Int? {
-            choice.index(in: notched == nil ? [monitor] : [monitor, macBook], notched: notched, pointer: pointer, current: current, isHeld: isHeld)
+        func pick(_ choice: NotchScreen, at pointer: CGPoint, builtIn: Int? = 1, current: CGRect? = nil, isHeld: Bool = false) -> Int? {
+            choice.index(in: builtIn == nil ? [monitor] : [monitor, macBook], builtIn: builtIn, pointer: pointer, current: current, isHeld: isHeld)
         }
         let onMonitor = CGPoint(x: 2000, y: 700), onMacBook = CGPoint(x: 2000, y: -500)
         XCTAssertEqual(pick(.pointer, at: onMonitor), 0)
@@ -1135,17 +1135,17 @@ final class AgentPlanTests: XCTestCase {
         XCTAssertEqual(pick(.pointer, at: CGPoint(x: 2560, y: 1440)), 0, "the very top edge")
         XCTAssertEqual(pick(.pointer, at: CGPoint(x: 1756, y: 0)), 1, "the edge between two displays is the lower one's top")
         XCTAssertEqual(pick(.pointer, at: onMonitor, current: macBook, isHeld: true), 1, "stays while open")
-        XCTAssertEqual(pick(.pointer, at: onMonitor, notched: nil, current: macBook, isHeld: true), 0, "its display is gone")
+        XCTAssertEqual(pick(.pointer, at: onMonitor, builtIn: nil, current: macBook, isHeld: true), 0, "its display is gone")
         XCTAssertEqual(pick(.pointer, at: CGPoint(x: -50, y: -50), current: macBook), 1, "on none")
         XCTAssertEqual(pick(.main, at: onMacBook), 0)
         XCTAssertEqual(pick(.builtIn, at: onMonitor), 1)
-        XCTAssertEqual(pick(.builtIn, at: onMonitor, notched: nil), 0, "lid closed")
+        XCTAssertEqual(pick(.builtIn, at: onMonitor, builtIn: nil), 0, "lid closed")
         for main in [true, false] {
             XCTAssertEqual(NotchScreen.main.isOnBuiltIn(followed: !main, mainIsBuiltIn: main), main)
             XCTAssertTrue(NotchScreen.builtIn.isOnBuiltIn(followed: false, mainIsBuiltIn: main))
             XCTAssertEqual(NotchScreen.pointer.isOnBuiltIn(followed: main, mainIsBuiltIn: !main), main)
         }
-        XCTAssertNil(NotchScreen.pointer.index(in: [], notched: nil, pointer: .zero, current: nil, isHeld: false))
+        XCTAssertNil(NotchScreen.pointer.index(in: [], builtIn: nil, pointer: .zero, current: nil, isHeld: false))
 
         let defaults = UserDefaults.forTest()
         let prefs = Preferences(defaults: defaults)

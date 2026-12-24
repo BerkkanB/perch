@@ -9,10 +9,11 @@ struct NotchScreenPicker: View {
     @State private var pointerIsOnMac = false
     /// A moment behind the pointer, like the real one.
     @State private var notchIsOnMac = false
+    @State private var window = WindowReference()
 
     var body: some View {
         @Bindable var prefs = app.prefs
-        let mainIsBuiltIn = NSScreen.screens.first.map { $0.safeAreaInsets.top > 0 } ?? true
+        let mainIsBuiltIn = NSScreen.screens.first?.isBuiltIn ?? true
 
         ChoiceRow(choices: NotchScreen.allCases, selection: $prefs.notchScreen, title: \.title) { choice in
             DisplaysPicture(
@@ -20,10 +21,13 @@ struct NotchScreenPicker: View {
                 notchIsOnMac: choice.isOnBuiltIn(followed: notchIsOnMac, mainIsBuiltIn: mainIsBuiltIn)
             )
         }
+        .background(WindowReader(reference: window))
         .task {
             guard !reduceMotion else { return }
             while true {
                 guard await pause(1.7) else { return }
+                // Settings keeps its window, and this goes on, after it closes.
+                guard window.isVisible else { continue }
                 withAnimation(.easeInOut(duration: 0.7)) { pointerIsOnMac.toggle() }
                 guard await pause(0.75) else { return }
                 withAnimation(.spring(duration: 0.4, bounce: 0.2)) { notchIsOnMac = pointerIsOnMac }
@@ -36,6 +40,25 @@ struct NotchScreenPicker: View {
         try? await Task.sleep(for: .seconds(seconds))
         return !Task.isCancelled
     }
+}
+
+/// The window a view is in, to tell whether it's open.
+@MainActor
+private final class WindowReference {
+    weak var view: NSView?
+    var isVisible: Bool { view?.window?.isVisible ?? false }
+}
+
+private struct WindowReader: NSViewRepresentable {
+    let reference: WindowReference
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        reference.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 private struct DisplaysPicture: View {
