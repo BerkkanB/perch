@@ -46,7 +46,9 @@ final class NotchController {
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, DebugLog.shared.isEnabled else { return }
+                guard let self else { return }
+                self.lookForFullScreen()
+                guard DebugLog.shared.isEnabled else { return }
                 debugLog(.notch, "space changed", [
                     "full-screen app": .flag(Self.frontAppIsFullScreen),
                     "hot zone here": .flag(self.hotZone?.isOnActiveSpace ?? false), "hot zone visible": .flag(self.hotZone?.isVisible ?? false),
@@ -61,12 +63,14 @@ final class NotchController {
             // The panel is as big as the widest notch.
             _ = app.prefs.notchWing
             _ = app.prefs.notchScreen
+            _ = app.prefs.notchHidesInFullScreen
             // Outside the tracking closure, so only the settings are observed here.
             DispatchQueue.main.async { self.rebuild() }
         }
         observeChanges { [weak self] in
             guard let self else { return }
             let isStandByShown = app.isStandByShown
+            _ = model.isKeptOut
             DispatchQueue.main.async {
                 self.canvas?.isKeptAway = isStandByShown
                 self.hotZone?.isKeptAway = isStandByShown
@@ -385,6 +389,7 @@ final class NotchController {
             "width": .points(screen.frame.width),
         ])
         model.geometry = NotchGeometry(screen: screen)
+        lookForFullScreen()
         shownPhase = model.targetPhase
 
         if canvas == nil { canvas = makeCanvas() }
@@ -392,7 +397,6 @@ final class NotchController {
         canvas?.setFrame(frame(for: model.canvasSize), display: true)
         snap(to: shownPhase)
         updateMouseHandling(for: shownPhase)
-        hotZone?.orderFrontRegardless()
         canvas?.orderFrontRegardless()
     }
 
@@ -431,7 +435,16 @@ final class NotchController {
         }
 
         placeHotZone(for: phase)
-        hotZone?.orderFrontRegardless()
+        // Kept out of a full-screen app, it leaves the top edge to the menu bar that comes out there.
+        if model.isKeptOut { hotZone?.orderOut(nil) } else { hotZone?.orderFrontRegardless() }
+    }
+
+    /// Going in and out of full screen changes the Space, so this is only looked up then and when
+    /// the notch comes to another display.
+    private func lookForFullScreen() {
+        let isFullScreen = model.geometry.isVirtual && app.prefs.notchHidesInFullScreen
+            && FullScreenSpace.isShown(on: model.geometry.screenFrame)
+        if model.isOverFullScreen != isFullScreen { model.isOverFullScreen = isFullScreen }
     }
 
     /// The camera plus any wings beside it; never below the menu bar. Only the screen's top edge

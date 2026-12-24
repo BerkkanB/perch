@@ -93,6 +93,8 @@ final class NotchModel {
     }
 
     var geometry: NotchGeometry
+    /// The notch's display shows an app in full screen.
+    var isOverFullScreen = false
     var isExpanded = false
     /// The session whose request opened the notch by itself, which then shows only that. It stays
     /// set while the notch closes, so the content doesn't change on its way out.
@@ -134,6 +136,7 @@ final class NotchModel {
         // answer or put it off.
         if app.agents.openingApproval != nil { return .expanded }
         if isExpanded { return .expanded }
+        if isKeptOut { return .idle }
         let scene = scene
         if scene.message != nil { return .hud }
         if scene.shown != nil { return .badge }
@@ -151,14 +154,20 @@ final class NotchModel {
         ))
     }
 
+    /// A virtual notch would cover part of a full-screen app, such as a video. A real one is there
+    /// anyway. Only an agent's request still opens it.
+    var isKeptOut: Bool {
+        geometry.isVirtual && isOverFullScreen && app.prefs.notchHidesInFullScreen
+    }
+
     /// Whether the closed notch shows `news`.
     func canShow(_ news: News) -> Bool {
-        news.message == nil || app.prefs.notchShowsHUD
+        !isKeptOut && (news.message == nil || app.prefs.notchShowsHUD)
     }
 
     /// The light under the closed notch. Empty when it's off.
     var light: [NotchLightPart] {
-        guard app.prefs.notchLight != .off else { return [] }
+        guard app.prefs.notchLight != .off, !isKeptOut else { return [] }
         return app.isPreviewingNotchLight ? NotchLightPart.sample : scene.light
     }
 

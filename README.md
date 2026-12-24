@@ -162,7 +162,8 @@ Perch can follow your Claude Code sessions in the notch, like the Dynamic Island
 - **Displays** (Settings → Notch → **Show It On**): with more than one display, the notch follows
   your pointer to the one you're using, or stays on the main or built-in one. On a display without a
   notch, Perch draws one while there's something to show; rest the pointer on the middle of the top
-  edge to open it.
+  edge to open it. There it hides while an app is in full screen, except for an agent's request; a
+  switch turns that off.
 - **Approvals**: when Claude Code asks for permission, the notch opens with just that session: the
   whole command (long ones scroll) and **Allow** / **Deny**, or type what Claude should do instead.
   Settings → Agents can leave this to the agent's app while that's in front. "Answer in Claude" (or Ghostty, VS Code, … whichever

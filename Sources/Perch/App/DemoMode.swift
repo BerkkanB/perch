@@ -36,7 +36,7 @@ enum DemoMode {
         }
         if let path = value(after: "--test-fullscreen") {
             Task {
-                await FullScreenCheck.run(reportTo: path)
+                await FullScreenCheck.run(notch, reportTo: path)
                 exit(0)
             }
         }
@@ -89,9 +89,13 @@ enum DemoMode {
 /// under the notch, front to back, and whether the notch's own are on that Space.
 @MainActor
 private enum FullScreenCheck {
-    static func run(reportTo path: String) async {
+    static func run(_ notch: NotchController, reportTo path: String) async {
         var lines: [String] = []
+        func noteNotch(_ when: String) {
+            lines.append("\(when): notch \(notch.model.targetPhase), kept out \(notch.model.isKeptOut), panels visible \(NSApp.windows.filter { $0 is NotchPanel && $0.isVisible }.count)")
+        }
         try? await Task.sleep(for: .seconds(1.5))
+        noteNotch("before")
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 600, height: 400),
@@ -104,9 +108,10 @@ private enum FullScreenCheck {
         lines.append("full screen: \(window.styleMask.contains(.fullScreen))")
 
         let pid = ProcessInfo.processInfo.processIdentifier
-        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main!
+        noteNotch("in full screen")
+        let screen = notch.canvasWindow?.screen ?? NSScreen.main!
         // The middle of the notch, in the window server's top-left coordinates.
-        let point = CGPoint(x: screen.frame.midX, y: 5)
+        let point = CGPoint(x: screen.frame.midX, y: NSScreen.screens[0].frame.maxY - screen.frame.maxY + 5)
         let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         for info in onScreen {
             guard let bounds = info[kCGWindowBounds as String] as? [String: CGFloat],
@@ -120,6 +125,7 @@ private enum FullScreenCheck {
         }
         window.toggleFullScreen(nil)
         try? await Task.sleep(for: .seconds(2))
+        noteNotch("after")
         try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
     }
 }

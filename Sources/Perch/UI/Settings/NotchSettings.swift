@@ -23,6 +23,10 @@ struct NotchSettings: View {
             Group {
                 Section {
                     NotchScreenPicker()
+                    Toggle(isOn: $prefs.notchHidesInFullScreen) {
+                        Text("Hide it over full-screen apps")
+                        Text("On a display without a notch. An agent's request still opens it.")
+                    }
                 } header: {
                     Text("Show It On")
                 } footer: {

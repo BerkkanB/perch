@@ -1123,6 +1123,57 @@ final class AgentPlanTests: XCTestCase {
     }
 
     @MainActor
+    func testAVirtualNotchStaysOutOfFullScreenApps() {
+        let app = AppModel(defaults: .forTest())
+        app.prefs.setupPutOff = true
+        let frame = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+        let model = NotchModel(app: app, geometry: NotchGeometry(screenFrame: frame, notchWidth: 180, notchHeight: 30, isVirtual: true))
+        app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": "/code/api", "prompt": "go"])
+        let news = News(message: HUDMessage(symbol: "sun.max", title: "Stay Awake", value: "On", tint: .orange), seconds: 1)
+        XCTAssertEqual(model.targetPhase, .badge)
+        XCTAssertFalse(model.light.isEmpty)
+        XCTAssertTrue(model.canShow(news))
+
+        model.isOverFullScreen = true
+        XCTAssertEqual(model.targetPhase, .idle)
+        XCTAssertTrue(model.isHidden)
+        XCTAssertFalse(model.canShow(news))
+        model.isExpanded = true
+        XCTAssertEqual(model.targetPhase, .expanded, "stays open if it was")
+        model.isExpanded = false
+
+        app.agents.simulate(["hook_event_name": "PermissionRequest", "session_id": "a", "tool_name": "Bash", "tool_input": ["command": "ls"]])
+        XCTAssertNotNil(app.agents.openingApproval)
+        XCTAssertEqual(model.targetPhase, .expanded, "a request still opens it")
+        app.agents.simulate(["hook_event_name": "Stop", "session_id": "a"])
+
+        app.agents.simulate(["hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "go"])
+        app.prefs.notchHidesInFullScreen = false
+        XCTAssertEqual(model.targetPhase, .badge)
+        app.prefs.notchHidesInFullScreen = true
+        model.geometry.isVirtual = false
+        XCTAssertEqual(model.targetPhase, .badge, "a real notch is there anyway")
+    }
+
+    func testFullScreenIsToldFromATallWindow() {
+        let display = CGRect(x: 5120, y: 174, width: 1512, height: 982)
+        typealias Window = FullScreenSpace.Window
+        let app = Window(layer: 0, bounds: display)
+        let menuBar = Window(layer: 24, bounds: CGRect(x: 5120, y: 174, width: 1512, height: 33))
+        let desktop = Window(layer: Int(CGWindowLevelForKey(.desktopIconWindow)), bounds: display)
+        let otherMenuBar = Window(layer: 24, bounds: CGRect(x: 0, y: 0, width: 5120, height: 30))
+        func isFullScreen(_ windows: Window...) -> Bool { FullScreenSpace.isShown(on: display, windows: windows) }
+
+        XCTAssertTrue(isFullScreen(app, otherMenuBar), "another display's menu bar doesn't matter")
+        XCTAssertFalse(isFullScreen(app, menuBar, desktop), "on its way out")
+        XCTAssertFalse(isFullScreen(app, desktop), "as tall as the display, with the menu bar set to hide")
+        XCTAssertFalse(isFullScreen(menuBar, desktop))
+        XCTAssertFalse(isFullScreen())
+        let left = Window(layer: 0, bounds: CGRect(x: 5120, y: 174, width: 750, height: 982))
+        XCTAssertTrue(isFullScreen(left), "two side by side")
+    }
+
+    @MainActor
     func testTheNotchPicksItsDisplay() {
         let monitor = CGRect(x: 0, y: 0, width: 5120, height: 1440)
         let macBook = CGRect(x: 1000, y: -982, width: 1512, height: 982)
